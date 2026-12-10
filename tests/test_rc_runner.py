@@ -545,6 +545,38 @@ def test_pivot_decision_triggers_rollback_to_hypothesis_gen(
     assert history[0]["decision"] == "pivot"
 
 
+def test_pivot_rollback_respects_to_stage(
+    monkeypatch: pytest.MonkeyPatch,
+    run_dir: Path,
+    rc_config: RCConfig,
+    adapters: AdapterBundle,
+) -> None:
+    seen: list[Stage] = []
+    pivot_count = 0
+
+    def mock_execute_stage(stage: Stage, **kwargs) -> StageResult:
+        _ = kwargs
+        seen.append(stage)
+        nonlocal pivot_count
+        if stage == Stage.RESEARCH_DECISION and pivot_count == 0:
+            pivot_count += 1
+            return _pivot_result(stage)
+        return _done(stage)
+
+    monkeypatch.setattr(rc_runner, "execute_stage", mock_execute_stage)
+    rc_runner.execute_pipeline(
+        run_dir=run_dir,
+        run_id="run-pivot-to-stage",
+        config=rc_config,
+        adapters=adapters,
+        from_stage=Stage.SYNTHESIS,
+        to_stage=Stage.RESEARCH_DECISION,
+    )
+    assert seen.count(Stage.HYPOTHESIS_GEN) == 2
+    assert seen[-1] == Stage.RESEARCH_DECISION
+    assert max(int(s) for s in seen) == int(Stage.RESEARCH_DECISION)
+
+
 def test_refine_decision_triggers_rollback_to_iterative_refine(
     monkeypatch: pytest.MonkeyPatch,
     run_dir: Path,

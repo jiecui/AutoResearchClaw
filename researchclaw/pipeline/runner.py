@@ -660,12 +660,6 @@ def execute_pipeline(
         if result.status == StageStatus.DONE:
             _write_checkpoint(run_dir, stage, run_id, adapters=adapters)
 
-        # ── Stop after to_stage if specified ──
-        if to_stage is not None and stage == to_stage:
-            logger.info("[%s] Reached --to-stage %s, stopping.", run_id, stage.name)
-            print(f"[{run_id}] Reached --to-stage {stage.name}, stopping pipeline.")
-            break
-
         # --- Experiment diagnosis + repair after Stage 14 (result_analysis) ---
         if (
             stage == Stage.RESULT_ANALYSIS
@@ -765,6 +759,7 @@ def execute_pipeline(
                     config=config,
                     adapters=adapters,
                     from_stage=rollback_target,
+                    to_stage=to_stage,
                     auto_approve_gates=auto_approve_gates,
                     stop_on_gate=stop_on_gate,
                     skip_noncritical=skip_noncritical,
@@ -843,6 +838,13 @@ def execute_pipeline(
             break
 
         if result.status == StageStatus.BLOCKED_APPROVAL and stop_on_gate:
+            break
+
+        # Checked last so the stage's post-processing (stage-14 repair,
+        # stage-15 PIVOT/REFINE rollback) still runs before stopping.
+        if to_stage is not None and stage == to_stage:
+            logger.info("[%s] Reached --to-stage %s, stopping.", run_id, stage.name)
+            print(f"[{run_id}] Reached --to-stage {stage.name}, stopping pipeline.")
             break
 
     summary = _build_pipeline_summary(
