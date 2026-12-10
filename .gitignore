@@ -80,6 +80,9 @@ scripts/md2pdf.py
 .serena/
 cli_pause
 
+# VS Code workspace files
+*.code-workspace
+
 # Test outputs and run logs (local only)
 test_outputs*/
 records/
