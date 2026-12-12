@@ -305,13 +305,20 @@ class CodeAgent:
             )
             self._log_event("  Injected domain context into blueprint prompt")
 
-        resp = self._chat(sp.system, sp.user, max_tokens=8192)
+        resp = self._chat(sp.system, sp.user, max_tokens=16384)
+        if getattr(resp, "truncated", False):
+            self._log_event("  WARNING: Blueprint response truncated at max_tokens")
 
         # Extract YAML block from response
         arch_spec = resp.content
         yaml_match = re.search(r"```ya?ml\s*\n(.*?)```", arch_spec, re.DOTALL)
         if yaml_match:
             arch_spec = yaml_match.group(1).strip()
+        else:
+            # A truncated response keeps the opening fence but loses the closing one.
+            arch_spec = re.sub(
+                r"\A\s*```(?:ya?ml)?[ \t]*\n", "", arch_spec, count=1,
+            )
 
         self._log_event(f"  Blueprint spec: {len(arch_spec)} chars")
 

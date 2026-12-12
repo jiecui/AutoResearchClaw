@@ -143,6 +143,30 @@ class TestPhase1Architecture:
         assert result.files
         assert result.total_llm_calls >= 2  # arch + codegen + review
 
+    def test_blueprint_with_unclosed_fence_is_parsed(
+        self, stage_dir: Path, pm: PromptManager,
+    ) -> None:
+        # Response cut off at max_tokens: opening fence, no closing fence.
+        truncated = (
+            "```yaml\nfiles:\n  - name: main.py\n    purpose: entry point\n"
+            "  - name: models.py\n    purpose: |\n      Defines the mod"
+        )
+        llm = FakeLLM(responses=[truncated])
+        agent = CodeAgent(
+            llm=llm, prompts=pm,
+            config=CodeAgentConfig(architecture_planning=True),
+            stage_dir=stage_dir,
+        )
+
+        arch_spec, blueprint = agent._phase1_blueprint(
+            topic="t", exp_plan="p", metric="m",
+        )
+
+        assert not arch_spec.startswith("```")
+        assert blueprint is not None
+        assert [f["name"] for f in blueprint["files"]] == ["main.py", "models.py"]
+        assert llm.calls[0]["max_tokens"] == 16384
+
     def test_architecture_planning_disabled(
         self, stage_dir: Path, pm: PromptManager,
     ) -> None:
