@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run the pipeline in model segments that share one output directory:
-#   DeepSeek V4 Pro   -> exploration, literature scanning, rough drafting
+#   GPT-5.5           -> exploration, literature scanning, rough drafting
 #   Claude Sonnet 4.6 -> reasoning, synthesis, refinement
 #   GPT-5.5           -> final manuscript production and polishing
 #
-# Each segment uses config.arc.yaml with its `llm:` block replaced by
+# Each segment uses config.sf-review.yaml with its `llm:` block replaced by
 # config_llm_<model>.yaml (merged into a generated config_run_<model>.yaml).
 #
 # Usage:
@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BASE_CONFIG="${BASE_CONFIG:-config.arc.yaml}"
+BASE_CONFIG="${BASE_CONFIG:-config.sf-review.yaml}"
 OUT="${OUT:-artifacts/seizure-forecasting-review}"
 PY="${PY:-.venv/bin/python}"
 RC="${RC:-.venv/bin/researchclaw}"
@@ -28,15 +28,14 @@ STAGES=(_ TOPIC_INIT PROBLEM_DECOMPOSE SEARCH_STRATEGY LITERATURE_COLLECT
 
 # "model first-stage last-stage"
 SEGMENTS=(
-  "deepseek 1 6"
+  "gpt 1 6"
   "claude 7 15"
-  "deepseek 16 17"
+  "gpt 16 17"
   "claude 18 18"
   "gpt 19 23"
 )
 
 declare -A KEYS=(
-  [deepseek]="DEEPSEEK_API_KEY"
   [claude]="ANTHROPIC_API_KEY"
   [gpt]="OPENAI_API_KEY ANTHROPIC_API_KEY" # Claude judges the Stage 20 quality gate
 )
