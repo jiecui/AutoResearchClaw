@@ -1845,3 +1845,33 @@ def reconcile_figure_refs(
         )
 
     return fixes
+
+
+def prefer_pdf_figures(tex_path: Path) -> list[str]:
+    """Point ``\\includegraphics{x.png}`` at ``x.pdf`` when that vector PDF exists.
+
+    Paths are resolved relative to *tex_path*'s directory. Returns the list of
+    PNG references that were switched.
+    """
+    if not tex_path.exists():
+        return []
+    tex_text = tex_path.read_text(encoding="utf-8")
+    switched: list[str] = []
+
+    def _swap(m: re.Match[str]) -> str:
+        ref = m.group(2)
+        if (tex_path.parent / ref).with_suffix(".pdf").is_file():
+            switched.append(ref)
+            return f"{m.group(1)}{{{ref[:-4]}.pdf}}"
+        return m.group(0)
+
+    new_text = re.sub(
+        r"(\\includegraphics(?:\[[^\]]*\])?)\{([^}]+\.png)\}",
+        _swap,
+        tex_text,
+        flags=re.IGNORECASE,
+    )
+    if switched:
+        tex_path.write_text(new_text, encoding="utf-8")
+        logger.info("Using vector PDF for %d figure(s): %s", len(switched), switched)
+    return switched

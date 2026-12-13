@@ -32,6 +32,7 @@ from researchclaw.pipeline._helpers import (
     _safe_json_loads,
     _topic_constraint_block,  # noqa: F401
     _utcnow_iso,
+    prefer_pdf_figures,
     reconcile_figure_refs,
 )
 from researchclaw.pipeline.stages import Stage, StageStatus
@@ -2326,6 +2327,10 @@ def _execute_export_publish(
                         dest = chart_dir / _fa_png.name
                         shutil.copy2(_fa_png, dest)
                         charts.append(dest)
+                        # Vector PDF twin (figure_agent.vector_pdf), if any
+                        _fa_pdf = _fa_png.with_suffix(".pdf")
+                        if _fa_pdf.is_file():
+                            shutil.copy2(_fa_pdf, chart_dir / _fa_pdf.name)
                     _fa_charts_found = True
                     logger.info(
                         "Stage 22: Copied %d FigureAgent charts from %s",
@@ -2355,6 +2360,11 @@ def _execute_export_publish(
             reconcile_figure_refs(stage_dir / "paper.tex", stage_dir / "charts")
         except Exception as _fig_exc:  # noqa: BLE001
             logger.debug("Stage 22: Figure path validation skipped: %s", _fig_exc)
+
+        try:
+            prefer_pdf_figures(stage_dir / "paper.tex")
+        except Exception as _pdf_exc:  # noqa: BLE001
+            logger.debug("Stage 22: Vector PDF figure swap skipped: %s", _pdf_exc)
 
         # BUG-R41-12: Remove figure blocks referencing files that still don't exist
         try:

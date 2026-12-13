@@ -678,6 +678,10 @@ Generated: {_utcnow_iso()}
                 local_image_model=config.experiment.figure_agent.local_image_model,
                 local_image_size=config.experiment.figure_agent.local_image_size,
                 local_image_timeout_sec=config.experiment.figure_agent.local_image_timeout_sec,
+                diagram_backend=config.experiment.figure_agent.diagram_backend,
+                diagram_figure_types=config.experiment.figure_agent.diagram_figure_types,
+                graphviz_dot_path=config.experiment.figure_agent.graphviz_dot_path,
+                vector_pdf=config.experiment.figure_agent.vector_pdf,
                 strict_mode=config.experiment.figure_agent.strict_mode,
                 dpi=config.experiment.figure_agent.dpi,
             )

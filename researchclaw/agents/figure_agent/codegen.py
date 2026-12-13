@@ -31,6 +31,39 @@ def _esc(s: str) -> str:
     return s.replace("{", "{{").replace("}", "}}")
 
 
+# Prepended to plotting scripts when vector PDFs are requested: every
+# Figure.savefig("x.png") also writes a vector "x.pdf" beside it, however the
+# script (template or LLM-written) calls savefig. PDF errors never affect the PNG.
+_PDF_EXPORT_PREAMBLE = '''\
+# --- researchclaw: also save a vector PDF next to each PNG ---
+import matplotlib.figure as _rc_mfig
+_rc_orig_savefig = _rc_mfig.Figure.savefig
+def _rc_savefig(self, fname, *args, **kwargs):
+    result = _rc_orig_savefig(self, fname, *args, **kwargs)
+    if isinstance(fname, str) and fname.lower().endswith(".png"):
+        try:
+            kwargs.pop("format", None)
+            _rc_orig_savefig(self, fname[:-4] + ".pdf", *args, format="pdf", **kwargs)
+        except Exception as _rc_exc:
+            print(f"PDF export skipped: {_rc_exc}")
+    return result
+_rc_mfig.Figure.savefig = _rc_savefig
+# --- end researchclaw preamble ---
+'''
+
+
+def add_pdf_export(script: str) -> str:
+    """Insert the PDF-export preamble after any ``from __future__`` imports."""
+    if not script or "_rc_orig_savefig" in script:
+        return script
+    lines = script.splitlines(keepends=True)
+    insert_at = 0
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("from __future__"):
+            insert_at = i + 1
+    return "".join(lines[:insert_at]) + _PDF_EXPORT_PREAMBLE + "".join(lines[insert_at:])
+
+
 # ---------------------------------------------------------------------------
 # Degenerate data detection
 # ---------------------------------------------------------------------------
@@ -411,10 +444,18 @@ class CodeGenAgent(BaseAgent):
 
     name = "figure_codegen"
 
-    def __init__(self, llm: Any, *, output_format: str = "python", use_docker: bool = False) -> None:
+    def __init__(
+        self,
+        llm: Any,
+        *,
+        output_format: str = "python",
+        use_docker: bool = False,
+        vector_pdf: bool = False,
+    ) -> None:
         super().__init__(llm)
         self._output_format = output_format  # "python" or "latex"
         self._use_docker = use_docker  # BUG-60: generate Docker paths when True
+        self._vector_pdf = vector_pdf
 
     # ------------------------------------------------------------------
     # Public API
@@ -469,6 +510,8 @@ class CodeGenAgent(BaseAgent):
                     output_dir=output_dir,
                     critic_feedback=fig_feedback,
                 )
+                if self._vector_pdf and self._output_format == "python":
+                    script = add_pdf_export(script)
 
                 scripts.append({
                     "figure_id": figure_id,

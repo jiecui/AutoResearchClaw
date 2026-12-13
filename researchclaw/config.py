@@ -541,6 +541,19 @@ class FigureAgentConfig:
     local_image_model: str = ""
     local_image_size: str = "1536x1024"
     local_image_timeout_sec: int = 900
+    # Structured diagrams: "graphviz" renders diagram_figure_types from
+    # LLM-written DOT; "none" sends them to the image backend.
+    diagram_backend: str = "none"
+    diagram_figure_types: tuple[str, ...] = (
+        "architecture_diagram",
+        "system_diagram",
+        "pipeline_overview",
+        "method_flowchart",
+    )
+    graphviz_dot_path: str = "dot"
+    # Also write a vector PDF next to each PNG (code charts and Graphviz
+    # diagrams); LaTeX export then uses the PDF. Image-model figures stay PNG.
+    vector_pdf: bool = False
     # Critic
     strict_mode: bool = False
     # Output
@@ -1464,6 +1477,14 @@ def _parse_figure_agent_config(data: dict[str, Any]) -> FigureAgentConfig:
         local_image_model=str(data.get("local_image_model") or ""),
         local_image_size=str(data.get("local_image_size") or "1536x1024"),
         local_image_timeout_sec=_safe_int(data.get("local_image_timeout_sec"), 900),
+        diagram_backend=str(data.get("diagram_backend") or "none"),
+        diagram_figure_types=(
+            tuple(str(t) for t in data["diagram_figure_types"])
+            if isinstance(data.get("diagram_figure_types"), (list, tuple))
+            else FigureAgentConfig.diagram_figure_types
+        ),
+        graphviz_dot_path=str(data.get("graphviz_dot_path") or "dot"),
+        vector_pdf=bool(data.get("vector_pdf", False)),
         strict_mode=bool(data.get("strict_mode", False)),
         dpi=_safe_int(data.get("dpi"), 300),
     )

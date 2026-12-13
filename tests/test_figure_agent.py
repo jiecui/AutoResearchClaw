@@ -901,6 +901,22 @@ class TestFigureAgentConfig:
         assert cfg.local_image_timeout_sec == 60
         assert _parse_figure_agent_config({"dpi": 300}).image_backend == "gemini"
 
+    def test_parse_diagram_fields(self):
+        from researchclaw.config import _parse_figure_agent_config
+        cfg = _parse_figure_agent_config({
+            "diagram_backend": "graphviz",
+            "diagram_figure_types": ["architecture_diagram"],
+            "graphviz_dot_path": "/opt/gv/bin/dot",
+        })
+        assert cfg.diagram_backend == "graphviz"
+        assert cfg.diagram_figure_types == ("architecture_diagram",)
+        assert cfg.graphviz_dot_path == "/opt/gv/bin/dot"
+        default = _parse_figure_agent_config({"dpi": 300})
+        assert default.diagram_backend == "none"
+        assert "architecture_diagram" in default.diagram_figure_types
+        assert default.vector_pdf is False
+        assert _parse_figure_agent_config({"vector_pdf": True}).vector_pdf is True
+
     def test_parse_empty(self):
         from researchclaw.config import _parse_figure_agent_config
         cfg = _parse_figure_agent_config({})
@@ -955,7 +971,8 @@ class TestLocalImageAgent:
             )
 
         agent = LocalImageAgent(
-            _FakeLLM(), base_url="http://img.local:1234/v1/",
+            _FakeLLM("Flowchart with boxes 'Encoder', 'Retriever', 'Decoder'"),
+            base_url="http://img.local:1234/v1/",
             size="1024x768", timeout_sec=42,
         )
         with mock.patch(
@@ -980,7 +997,22 @@ class TestLocalImageAgent:
         body = json.loads(req.data)
         assert body["size"] == "1024x768"
         assert "model" not in body
-        assert "Three-stage pipeline" in body["prompt"]
+        assert body["prompt"] == "Flowchart with boxes 'Encoder', 'Retriever', 'Decoder'"
+
+    def test_prompt_falls_back_to_template_when_llm_fails(self):
+        from researchclaw.agents.figure_agent.local_image import LocalImageAgent
+
+        class _BrokenLLM:
+            def chat(self, *args, **kwargs):
+                raise RuntimeError("LLM down")
+
+        agent = LocalImageAgent(_BrokenLLM())
+        prompt = agent._build_prompt(
+            description="Three-stage pipeline: encoder, retriever, decoder",
+            figure_type="method_flowchart", section="Method", topic="t",
+        )
+        assert "method flowchart" in prompt
+        assert "Three-stage pipeline" in prompt
 
     def test_unreachable_server_fails_gracefully(self, tmp_path):
         import urllib.error
@@ -1023,6 +1055,257 @@ class TestLocalImageAgent:
             FigureAgentConfig(image_backend="local", nano_banana_enabled=False),
         )
         assert disabled._nano_banana is None
+
+
+# =========================================================================
+# Graphviz diagram backend tests
+# =========================================================================
+
+_DOT_REPLY = (
+    "```dot\ndigraph G { rankdir=LR; "
+    "a [label=\"Encoder\"]; b [label=\"Retriever\"]; a -> b; }\n```"
+)
+
+
+class _ScriptedLLM:
+    """Returns the given responses in order and records the user prompts."""
+
+    def __init__(self, *responses: str):
+        self._responses = list(responses)
+        self.prompts: list[str] = []
+
+    def chat(self, messages, **kwargs):
+        self.prompts.append(messages[-1]["content"])
+        return _FakeLLMResponse(content=self._responses.pop(0))
+
+
+def _fake_dot_run(returncodes):
+    """subprocess.run stand-in: writes the -o file when returncode is 0."""
+    codes = list(returncodes)
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        code = codes.pop(0)
+        if code == 0:
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(_PNG_BYTES)
+        return mock.Mock(returncode=code, stderr=b"syntax error in line 1")
+
+    return run, calls
+
+
+class TestGraphvizDiagramAgent:
+    def _agent(self, llm):
+        from researchclaw.agents.figure_agent.diagram import GraphvizDiagramAgent
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.shutil.which",
+            return_value="/usr/bin/dot",
+        ):
+            return GraphvizDiagramAgent(llm, dpi=150)
+
+    def test_renders_png_and_saves_dot_source(self, tmp_path):
+        agent = self._agent(_ScriptedLLM(_DOT_REPLY))
+        run, calls = _fake_dot_run([0])
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.subprocess.run", run,
+        ):
+            result = agent.execute({
+                "image_figures": [dict(_IMAGE_FIGURE)],
+                "topic": "t",
+                "output_dir": str(tmp_path),
+            })
+
+        assert result.success is True
+        entry = result.data["generated"][0]
+        assert entry["backend"] == "graphviz"
+        assert Path(entry["output_path"]) == tmp_path / "fig_method.png"
+        assert (tmp_path / "fig_method.dot").read_text().startswith("digraph G")
+        cmd, kwargs = calls[0]
+        assert "-Gdpi=150" in cmd
+        assert kwargs["input"].startswith(b"digraph G")
+        assert kwargs["env"]["SERVER_NAME"] == "researchclaw"
+
+    def test_render_error_triggers_one_repair(self, tmp_path):
+        llm = _ScriptedLLM(_DOT_REPLY, _DOT_REPLY)
+        agent = self._agent(llm)
+        run, calls = _fake_dot_run([1, 0])
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.subprocess.run", run,
+        ):
+            result = agent.execute({
+                "image_figures": [dict(_IMAGE_FIGURE)],
+                "output_dir": str(tmp_path),
+            })
+
+        assert result.success is True
+        assert len(calls) == 2
+        assert "syntax error in line 1" in llm.prompts[1]
+
+    def test_file_referencing_dot_is_never_rendered(self, tmp_path):
+        unsafe = '```dot\ndigraph G { a [image="/etc/passwd"]; }\n```'
+        agent = self._agent(_ScriptedLLM(unsafe, unsafe))
+        run, calls = _fake_dot_run([])
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.subprocess.run", run,
+        ):
+            result = agent.execute({
+                "image_figures": [dict(_IMAGE_FIGURE)],
+                "output_dir": str(tmp_path),
+            })
+
+        assert result.success is False
+        assert calls == []
+
+    @pytest.mark.skipif(
+        __import__("shutil").which("dot") is None, reason="Graphviz not installed",
+    )
+    def test_real_dot_render(self, tmp_path):
+        from researchclaw.agents.figure_agent.diagram import GraphvizDiagramAgent
+        agent = GraphvizDiagramAgent(_ScriptedLLM(_DOT_REPLY), dpi=72, vector_pdf=True)
+        result = agent.execute({
+            "image_figures": [dict(_IMAGE_FIGURE)],
+            "output_dir": str(tmp_path),
+        })
+        assert result.success is True
+        assert (tmp_path / "fig_method.png").read_bytes()[:4] == b"\x89PNG"
+        assert (tmp_path / "fig_method.pdf").read_bytes()[:4] == b"%PDF"
+        assert result.data["generated"][0]["pdf_path"] == str(tmp_path / "fig_method.pdf")
+
+
+class TestVectorPdf:
+    def test_preamble_saves_pdf_next_to_png(self, tmp_path):
+        import subprocess
+        from researchclaw.agents.figure_agent.codegen import add_pdf_export
+
+        script = add_pdf_export(textwrap.dedent(f"""\
+            from __future__ import annotations
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            fig, ax = plt.subplots()
+            ax.plot([1, 2, 3])
+            fig.savefig({str(tmp_path / 'fig_a.png')!r}, dpi=50)
+            plt.savefig({str(tmp_path / 'fig_b.png')!r})
+            plt.close(fig)
+        """))
+        assert add_pdf_export(script) == script
+        assert script.startswith("from __future__ import annotations\n")
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        for name in ("fig_a", "fig_b"):
+            assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG"
+            assert (tmp_path / f"{name}.pdf").read_bytes()[:4] == b"%PDF"
+
+    def test_codegen_adds_preamble_only_when_enabled(self):
+        from researchclaw.agents.figure_agent.codegen import CodeGenAgent
+
+        fig = {"figure_id": "fig_main", "chart_type": "bar_comparison",
+               "data_source": {"type": "condition_comparison", "metric": "primary_metric"}}
+        ctx = {"figures": [fig], "condition_summaries": _SAMPLE_CONDITIONS,
+               "metrics_summary": _SAMPLE_METRICS_SUMMARY, "output_dir": "charts"}
+        on = CodeGenAgent(_FakeLLM(), vector_pdf=True).execute(ctx)
+        off = CodeGenAgent(_FakeLLM()).execute(ctx)
+        assert "_rc_orig_savefig" in on.data["scripts"][0]["script"]
+        assert "_rc_orig_savefig" not in off.data["scripts"][0]["script"]
+
+    def test_latex_prefers_existing_pdf(self, tmp_path):
+        from researchclaw.pipeline._helpers import prefer_pdf_figures
+
+        charts = tmp_path / "charts"
+        charts.mkdir()
+        (charts / "fig_arch.png").write_bytes(_PNG_BYTES)
+        (charts / "fig_arch.pdf").write_bytes(b"%PDF-1.5")
+        (charts / "fig_concept.png").write_bytes(_PNG_BYTES)
+        tex = tmp_path / "paper.tex"
+        tex.write_text(
+            "\\includegraphics[width=0.9\\columnwidth]{charts/fig_arch.png}\n"
+            "\\includegraphics{charts/fig_concept.png}\n",
+            encoding="utf-8",
+        )
+
+        assert prefer_pdf_figures(tex) == ["charts/fig_arch.png"]
+        text = tex.read_text(encoding="utf-8")
+        assert "{charts/fig_arch.pdf}" in text
+        assert "{charts/fig_concept.png}" in text
+
+
+class TestDiagramRouting:
+    def _orchestrator(self, tmp_path, diagram_ok):
+        from researchclaw.agents.base import AgentStepResult
+        from researchclaw.agents.figure_agent.orchestrator import (
+            FigureAgentConfig, FigureOrchestrator,
+        )
+
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.shutil.which",
+            return_value="/usr/bin/dot",
+        ):
+            orch = FigureOrchestrator(
+                _FakeLLM(),
+                FigureAgentConfig(image_backend="local", diagram_backend="graphviz"),
+            )
+        figures = [
+            {"figure_id": "fig_arch", "figure_type": "architecture_diagram",
+             "description": "arch"},
+            {"figure_id": "fig_concept", "figure_type": "concept_illustration",
+             "description": "concept"},
+        ]
+        orch._decision.execute = lambda ctx: AgentStepResult(
+            success=True, data={"code_figures": [], "image_figures": figures},
+        )
+
+        def ok(fig, backend):
+            path = tmp_path / f"{fig['figure_id']}.png"
+            path.write_bytes(_PNG_BYTES)
+            return {**fig, "success": True, "backend": backend,
+                    "output_path": str(path), "title": fig["figure_id"],
+                    "caption": fig["description"]}
+
+        sent = {"graphviz": [], "local_image": []}
+
+        def diagram_exec(ctx):
+            sent["graphviz"] += [f["figure_id"] for f in ctx["image_figures"]]
+            gen = [ok(f, "graphviz") if diagram_ok else
+                   {"figure_id": f["figure_id"], "success": False}
+                   for f in ctx["image_figures"]]
+            return AgentStepResult(success=diagram_ok, data={"generated": gen})
+
+        def image_exec(ctx):
+            sent["local_image"] += [f["figure_id"] for f in ctx["image_figures"]]
+            gen = [ok(f, "local_image") for f in ctx["image_figures"]]
+            return AgentStepResult(success=True, data={"generated": gen, "count": len(gen)})
+
+        orch._diagram.execute = diagram_exec
+        orch._nano_banana.execute = image_exec
+        return orch, sent
+
+    def test_diagram_types_go_to_graphviz(self, tmp_path):
+        orch, sent = self._orchestrator(tmp_path, diagram_ok=True)
+        plan = orch.orchestrate({"topic": "t", "output_dir": str(tmp_path)})
+        assert sent == {"graphviz": ["fig_arch"], "local_image": ["fig_concept"]}
+        assert plan.figure_count == 2
+
+    def test_graphviz_failure_falls_back_to_image_backend(self, tmp_path):
+        orch, sent = self._orchestrator(tmp_path, diagram_ok=False)
+        plan = orch.orchestrate({"topic": "t", "output_dir": str(tmp_path)})
+        assert sent["graphviz"] == ["fig_arch"]
+        assert sorted(sent["local_image"]) == ["fig_arch", "fig_concept"]
+        assert plan.figure_count == 2
+
+    def test_missing_dot_disables_graphviz(self):
+        from researchclaw.agents.figure_agent.orchestrator import (
+            FigureAgentConfig, FigureOrchestrator,
+        )
+        with mock.patch(
+            "researchclaw.agents.figure_agent.diagram.shutil.which",
+            return_value=None,
+        ):
+            orch = FigureOrchestrator(
+                _FakeLLM(), FigureAgentConfig(diagram_backend="graphviz"),
+            )
+        assert orch._diagram is None
 
 
 # =========================================================================

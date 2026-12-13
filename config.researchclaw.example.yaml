@@ -225,6 +225,17 @@ experiment:
     # local_image_model: ""            # optional; sent as "model" if set
     # local_image_size: "1536x1024"    # WIDTHxHEIGHT
     # local_image_timeout_sec: 900     # local generation can take minutes
+    # Graph-structured figures (architecture, system, pipeline, flowchart)
+    # can instead be drawn from LLM-written Graphviz DOT, which keeps labels
+    # exact and avoids duplicated boxes. Needs Graphviz's `dot` executable;
+    # figures it can't render fall back to the image backend above.
+    diagram_backend: "none"            # "graphviz" or "none"
+    # diagram_figure_types: ["architecture_diagram", "system_diagram", "pipeline_overview", "method_flowchart"]
+    # graphviz_dot_path: "dot"
+    # Also save a vector PDF next to each PNG for code-generated charts and
+    # Graphviz diagrams; the LaTeX export then embeds the PDF. Image-model
+    # figures (Gemini/local) are raster and stay PNG.
+    vector_pdf: false
     strict_mode: false
     dpi: 300
 

@@ -3,7 +3,8 @@
 Flow:
   Decision Agent → analyzes paper → decides what figures are needed
     ├── code figures  → Planner → CodeGen → Renderer → Critic → retry
-    └── image figures → Nano Banana (Gemini) or LocalImageAgent (self-hosted)
+    └── image figures → Graphviz (diagram types, if enabled), then
+                        Nano Banana (Gemini) or LocalImageAgent (self-hosted)
   → Integrator (combines all figures into manifest)
 
 Produces a ``FigurePlan`` consumed by paper draft and export stages.
@@ -22,11 +23,16 @@ from researchclaw.agents.base import AgentOrchestrator
 from researchclaw.agents.figure_agent.codegen import CodeGenAgent
 from researchclaw.agents.figure_agent.critic import CriticAgent
 from researchclaw.agents.figure_agent.decision import FigureDecisionAgent
+from researchclaw.agents.figure_agent.diagram import (
+    DEFAULT_DIAGRAM_FIGURE_TYPES,
+    GraphvizDiagramAgent,
+)
 from researchclaw.agents.figure_agent.integrator import IntegratorAgent
 from researchclaw.agents.figure_agent.local_image import LocalImageAgent
 from researchclaw.agents.figure_agent.nano_banana import NanoBananaAgent
 from researchclaw.agents.figure_agent.planner import PlannerAgent
 from researchclaw.agents.figure_agent.renderer import RendererAgent
+from researchclaw.utils.sanitize import sanitize_figure_id
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +69,15 @@ class FigureAgentConfig:
     local_image_model: str = ""
     local_image_size: str = "1536x1024"
     local_image_timeout_sec: int = 900
+    # Structured diagrams: "graphviz" renders the figure types below from
+    # LLM-written DOT (exact labels and layout); "none" sends them to the
+    # image backend. Figures Graphviz can't render fall back to the image backend.
+    diagram_backend: str = "none"
+    diagram_figure_types: tuple[str, ...] = DEFAULT_DIAGRAM_FIGURE_TYPES
+    graphviz_dot_path: str = "dot"
+    # Also write a vector PDF next to each PNG for code charts and Graphviz
+    # diagrams; LaTeX export then uses the PDF. Image-model figures stay PNG.
+    vector_pdf: bool = False
     # Critic
     strict_mode: bool = False  # if True, any issue = fail
     # Output
@@ -164,6 +179,7 @@ class FigureOrchestrator(AgentOrchestrator):
         self._codegen = CodeGenAgent(
             llm, output_format=cfg.output_format,
             use_docker=bool(cfg.use_docker) if cfg.use_docker is not None else False,
+            vector_pdf=cfg.vector_pdf,
         )
         self._renderer = RendererAgent(
             llm,
@@ -199,6 +215,28 @@ class FigureOrchestrator(AgentOrchestrator):
                     gemini_api_key=cfg.gemini_api_key or None,
                     model=cfg.gemini_model,
                 )
+
+        # Graphviz agent for graph-structured conceptual figures
+        self._diagram: GraphvizDiagramAgent | None = None
+        self._diagram_types = frozenset(cfg.diagram_figure_types or ())
+        diagram_backend = (cfg.diagram_backend or "none").strip().lower()
+        if diagram_backend == "graphviz":
+            agent = GraphvizDiagramAgent(
+                llm, dot_path=cfg.graphviz_dot_path, dpi=cfg.dpi,
+                vector_pdf=cfg.vector_pdf,
+            )
+            if agent.available:
+                self._diagram = agent
+            else:
+                logger.warning(
+                    "Graphviz 'dot' not found (%s); diagram figures will use "
+                    "the image backend", cfg.graphviz_dot_path,
+                )
+        elif diagram_backend != "none":
+            logger.warning(
+                "Unknown figure_agent.diagram_backend %r; ignoring",
+                cfg.diagram_backend,
+            )
 
         self._integrator = IntegratorAgent(llm)
 
@@ -271,18 +309,38 @@ class FigureOrchestrator(AgentOrchestrator):
             )
             all_rendered.extend(rendered_code)
 
-        # ── Phase B: Nano Banana for image figures ────────────────────
-        if image_figures and self._nano_banana is not None:
+        # ── Phase B: conceptual figures (Graphviz, then image backend) ──
+        self._assign_figure_ids(image_figures)
+        remaining = list(image_figures)
+        if remaining and self._diagram is not None:
+            diagram_figs = [
+                f for f in remaining
+                if f.get("figure_type") in self._diagram_types
+            ]
+            if diagram_figs:
+                rendered_diagrams = self._run_diagrams(
+                    diagram_figs=diagram_figs,
+                    context=context,
+                    output_dir=output_dir,
+                )
+                all_rendered.extend(rendered_diagrams)
+                done = {r["figure_id"] for r in rendered_diagrams}
+                remaining = [
+                    f for f in remaining
+                    if sanitize_figure_id(f["figure_id"]) not in done
+                ]
+
+        if remaining and self._nano_banana is not None:
             rendered_images = self._run_nano_banana(
-                image_figures=image_figures,
+                image_figures=remaining,
                 context=context,
                 output_dir=output_dir,
             )
             all_rendered.extend(rendered_images)
-        elif image_figures:
+        elif remaining:
             self.logger.warning(
-                "Nano Banana disabled — skipping %d image figures",
-                len(image_figures),
+                "Image backend disabled — skipping %d image figures",
+                len(remaining),
             )
 
         # ── Phase C: Integrate all figures ────────────────────────────
@@ -469,6 +527,44 @@ class FigureOrchestrator(AgentOrchestrator):
     # Nano Banana pipeline (conceptual/architectural images)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _assign_figure_ids(image_figures: list[dict[str, Any]]) -> None:
+        for i, fig in enumerate(image_figures):
+            if "figure_id" not in fig:
+                fig["figure_id"] = (
+                    f"{fig.get('figure_type', 'conceptual')}_{i + 1}"
+                )
+
+    def _run_diagrams(
+        self,
+        diagram_figs: list[dict[str, Any]],
+        context: dict[str, Any],
+        output_dir: Path,
+    ) -> list[dict[str, Any]]:
+        """Render graph-structured figures with Graphviz; return successes."""
+        if self._diagram is None:
+            return []
+        self.logger.info(
+            "Phase B1: Rendering %d diagram figures via Graphviz",
+            len(diagram_figs),
+        )
+        result = self._diagram.execute({
+            "image_figures": diagram_figs,
+            "topic": context.get("topic", ""),
+            "output_dir": str(output_dir),
+        })
+        self._accumulate(result)
+        self._save_artifact("graphviz_results.json", result.data)
+        generated = result.data.get("generated", [])
+        ok = [g for g in generated if g.get("success")]
+        self.logger.info(
+            "Graphviz: %d/%d diagrams rendered%s",
+            len(ok), len(diagram_figs),
+            "" if len(ok) == len(diagram_figs) else
+            " (failures fall back to the image backend)",
+        )
+        return ok
+
     def _run_nano_banana(
         self,
         image_figures: list[dict[str, Any]],
@@ -485,11 +581,7 @@ class FigureOrchestrator(AgentOrchestrator):
         )
 
         # Assign figure IDs
-        for i, fig in enumerate(image_figures):
-            if "figure_id" not in fig:
-                fig["figure_id"] = (
-                    f"{fig.get('figure_type', 'conceptual')}_{i + 1}"
-                )
+        self._assign_figure_ids(image_figures)
 
         nb_result = self._nano_banana.execute({
             "image_figures": image_figures,
