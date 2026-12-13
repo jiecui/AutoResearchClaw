@@ -1270,8 +1270,23 @@ def _execute_code_generation(
         all_code_for_check = (
             f"{_inventory_block}\n\n{_main_block}\n\n{_other_block}"
         )
+        # The Stage 9 plan scopes the experiment; without it a broad topic
+        # (e.g. a systematic review) makes every focused experiment look
+        # "misaligned".
+        _plan_excerpt = exp_plan.strip()[:3000]
+        _plan_scope = (
+            "Experiment plan (Stage 9; scopes the empirical part of the study):\n"
+            f"```yaml\n{_plan_excerpt}\n```\n\n"
+            "The topic may be broader than one experiment (e.g. a review or "
+            "survey). Judge whether the code implements this plan and the plan "
+            "addresses the topic; do NOT mark it misaligned merely because it "
+            "covers a subset of the topic. Mark it misaligned if it uses data or "
+            "methods unrelated to the topic or plan, or omits the plan's core "
+            "methods or evaluation.\n\n"
+        ) if _plan_excerpt else ""
         align_prompt = (
             f"Research topic: {config.research.topic}\n\n"
+            f"{_plan_scope}"
             f"Experiment code:\n```python\n{all_code_for_check}\n```\n\n"
             "TASK: Evaluate whether this experiment code actually tests the "
             "stated research topic. Answer with JSON:\n"
@@ -1373,6 +1388,7 @@ def _execute_code_generation(
                     recheck_resp = llm.chat(
                         [{"role": "user", "content": (
                             f"Research topic: {config.research.topic}\n\n"
+                            f"{_plan_scope}"
                             f"Experiment code:\n```python\n{recheck_code}\n```\n\n"
                             "TASK: Evaluate whether this experiment code actually tests "
                             "the stated research topic. Only main.py is shown in full; "

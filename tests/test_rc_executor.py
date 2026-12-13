@@ -2493,6 +2493,51 @@ class TestComputeBudgetBlock:
         )
         assert "60" in all_user_msgs or "Compute Budget" in all_user_msgs
 
+    def test_alignment_check_sees_experiment_plan(
+        self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle
+    ) -> None:
+        import sys
+
+        cfg = RCConfig.from_dict({
+            "project": {"name": "rc-test", "mode": "docs-first"},
+            "research": {"topic": "A systematic review of seizure forecasting"},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "local"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:1234/v1",
+                "api_key_env": "RC_TEST_KEY",
+                "api_key": "inline-test-key",
+                "primary_model": "fake-model",
+            },
+            "experiment": {
+                "mode": "sandbox",
+                "time_budget_sec": 60,
+                "metric_key": "auroc",
+                "sandbox": {"python_path": sys.executable},
+            },
+        }, project_root=tmp_path, check_paths=False)
+        _write_prior_artifact(
+            run_dir, 9, "exp_plan.yaml", "objectives: CHB-MIT leave-one-patient-out AUROC",
+        )
+        llm = FakeLLMClient(
+            "```filename:main.py\nimport numpy as np\nprint('auroc: 0.7')\n```"
+        )
+        stage_dir = run_dir / "stage-10"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+
+        rc_executor._execute_code_generation(stage_dir, run_dir, cfg, adapters, llm=llm)
+
+        align_msgs = [
+            call[-1]["content"] for call in llm.calls
+            if call and "topic-experiment alignment" not in call[-1]["content"]
+            and "TASK: Evaluate whether this experiment code" in call[-1]["content"]
+        ]
+        assert align_msgs, "alignment check was not called"
+        assert "Experiment plan (Stage 9" in align_msgs[0]
+        assert "CHB-MIT leave-one-patient-out AUROC" in align_msgs[0]
+
 
 class TestPartialTimeoutStatus:
     """Test partial status for timed-out experiments with data (R4-1c)."""
