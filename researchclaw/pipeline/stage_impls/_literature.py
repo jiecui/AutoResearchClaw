@@ -163,7 +163,7 @@ def _execute_search_strategy(
                 },
             ],
             "filters": {
-                "min_year": 2020,
+                "min_year": config.literature_search.year_min,
                 "language": ["en"],
                 "peer_review_preferred": True,
             },
@@ -216,7 +216,7 @@ def _execute_search_strategy(
 
     # F1.5: Extract queries from plan for Stage 4 real literature search
     queries_list: list[str] = []
-    year_min = 2020
+    year_min = config.literature_search.year_min
     if isinstance(plan, dict):
         strategies = (
             plan.get("search_strategies")
@@ -395,7 +395,7 @@ def _execute_literature_collect(
     queries_text = _read_prior_artifact(run_dir, "queries.json")
     queries_data = _safe_json_loads(queries_text or "{}", {})
     queries: list[str] = queries_data.get("queries", [topic])
-    year_min: int = queries_data.get("year_min", 2020)
+    year_min: int = queries_data.get("year_min", config.literature_search.year_min)
 
     # --- Try real API search first ---
     candidates: list[dict[str, Any]] = []

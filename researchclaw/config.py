@@ -237,6 +237,9 @@ class LiteratureSearchConfig:
     sources: tuple[str, ...] = ("openalex", "semantic_scholar", "arxiv")
     max_results_per_query: int = 40
     inter_query_delay_sec: float = 1.5
+    # Earliest publication year searched when the Stage 3 search plan sets
+    # no filters.min_year of its own.
+    year_min: int = 1900
     openalex_email: str = "researchclaw@users.noreply.github.com"
     openalex_api_key: str = ""
     openalex_api_key_env: str = "OPENALEX_API_KEY"
@@ -1290,6 +1293,9 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
         ),
         openalex_email=str(
             data.get("openalex_email", LiteratureSearchConfig.openalex_email)
+        ),
+        year_min=max(
+            0, _safe_int(data.get("year_min"), LiteratureSearchConfig.year_min)
         ),
         openalex_api_key=str(data.get("openalex_api_key", "")),
         openalex_api_key_env=str(

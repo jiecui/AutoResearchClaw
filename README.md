@@ -617,6 +617,7 @@ literature_search:
   sources: ["openalex", "semantic_scholar", "arxiv"]  # Stage 4 backend order
   max_results_per_query: 40          # Results per query before deduplication
   inter_query_delay_sec: 1.5         # Delay between expanded queries
+  year_min: 1900                     # Earliest publication year unless the Stage 3 plan sets filters.min_year
   openalex_email: "researchclaw@users.noreply.github.com"
   openalex_api_key_env: "OPENALEX_API_KEY"
   openalex_api_key: ""              # Optional; env var is preferred
@@ -628,7 +629,7 @@ literature_search:
   consensus_api_key_env: "CONSENSUS_API_KEY"
   consensus_max_queries: 10         # Real API requests per run; cache hits are free (30-day cache)
   consensus_max_results: 20         # Papers kept per request (Free plan max: 20)
-  consensus_year_min: 0             # 0 = use the search plan's year_min
+  consensus_year_min: 0             # 0 = use year_min (or the search plan's min_year)
   consensus_domain: ""              # e.g. "med", "bio", "cs", "psych"
   consensus_study_types: []         # e.g. ["rct", "meta-analysis", "systematic review"]
   consensus_exclude_preprints: false

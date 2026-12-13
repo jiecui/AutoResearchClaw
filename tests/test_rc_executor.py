@@ -2008,6 +2008,35 @@ class TestExpandSearchQueries:
 class TestLiteratureCollectConfiguration:
     """Regression coverage for Stage 4 configuration and fallback behavior."""
 
+    @pytest.mark.parametrize("configured, expected", [(None, 1900), (1975, 1975)])
+    def test_search_strategy_uses_configured_year_min(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+        configured: int | None,
+        expected: int,
+    ) -> None:
+        from researchclaw.pipeline.stage_impls._literature import (
+            _execute_search_strategy,
+        )
+
+        config = rc_config
+        if configured is not None:
+            config = replace(
+                rc_config,
+                literature_search=replace(
+                    rc_config.literature_search, year_min=configured
+                ),
+            )
+        stage_dir = run_dir / "stage-03"
+        stage_dir.mkdir(exist_ok=True)
+
+        _execute_search_strategy(stage_dir, run_dir, config, adapters, llm=None)
+
+        queries = json.loads((stage_dir / "queries.json").read_text(encoding="utf-8"))
+        assert queries["year_min"] == expected
+
     @staticmethod
     def _prepare_stage(run_dir: Path, *, year_min: int = 2021) -> Path:
         _write_prior_artifact(
