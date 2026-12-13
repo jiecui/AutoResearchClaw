@@ -161,6 +161,35 @@ def compile_latex(
     return result
 
 
+# Regions where an underscore is legitimate and must never be escaped:
+# math (inline, display, and math environments) and the identifier-like
+# arguments of referencing / file / URL commands.
+_UNDERSCORE_PROTECTED_RE = re.compile(
+    r"(?<!\\)\$\$.*?(?<!\\)\$\$"
+    r"|(?<!\\)\$.*?(?<!\\)\$"
+    r"|\\\(.*?\\\)"
+    r"|\\\[.*?\\\]"
+    r"|\\begin\{(equation|align|gather|multline|eqnarray|math|displaymath)"
+    r"(\*?)\}.*?\\end\{\1\2\}"
+    r"|\\(?:label|ref|eqref|autoref|[cC]ref|pageref|nameref|cite[a-zA-Z]*"
+    r"|includegraphics|input|include|bibliography|bibliographystyle|url|href"
+    r"|usepackage|documentclass)\*?(?:\[[^\]]*\])*\{[^}]*\}",
+    re.DOTALL,
+)
+
+
+def _escape_bare_underscores(tex: str) -> str:
+    """Escape ``_`` before a letter in text, leaving math and keys untouched."""
+    out: list[str] = []
+    pos = 0
+    for m in _UNDERSCORE_PROTECTED_RE.finditer(tex):
+        out.append(re.sub(r"(?<!\\)_(?=[A-Za-z])", r"\\_", tex[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(re.sub(r"(?<!\\)_(?=[A-Za-z])", r"\\_", tex[pos:]))
+    return "".join(out)
+
+
 def fix_common_latex_errors(
     tex_text: str, errors: list[str]
 ) -> tuple[str, list[str]]:
@@ -280,9 +309,7 @@ def fix_common_latex_errors(
                 fixes.append("Collapsed double-escaped underscores")
             # Also fix bare underscores outside math mode
             # (conservative — only in obvious identifier patterns)
-            fixed = re.sub(
-                r"(?<!\\)(?<!\$)_(?=[A-Za-z])", r"\\_", fixed
-            )
+            fixed = _escape_bare_underscores(fixed)
             if fixed != tex_text:
                 fixes.append("Escaped bare underscores outside math")
 

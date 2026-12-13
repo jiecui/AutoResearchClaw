@@ -155,7 +155,13 @@ def _sanitize_latex_output(
             if keys:
                 return "\\cite{" + ", ".join(keys) + "}"
             return m.group(0)
-        tex = re.sub(r"\[([^\]]*\\cite\{[^\]]+)\]", _merge_bracket_cites, tex)
+        # Only brackets holding nothing but \cite{} items; a looser pattern
+        # can start at "[" in math (e.g. "$t \in [a, b)$") and eat prose.
+        tex = re.sub(
+            r"\[\s*(\\cite\{[^}]+\}(?:\s*[,;]\s*\\cite\{[^}]+\})*)\s*\]",
+            _merge_bracket_cites,
+            tex,
+        )
 
     # 1. Remove broken citation markers: \cite{?key:NOT_IN_BIB} or literal [?key:NOT_IN_BIB]
     tex = re.sub(r"\\cite\{\?[^}]*:NOT_IN_BIB\}", "", tex)
@@ -479,6 +485,9 @@ def _preprocess_markdown(md: str) -> str:
     #    can detect them with the ^-anchored regex.
     text = re.sub(r"(?<=[^\n]) +(#{1,4}) +", r"\n\n\1 ", text)
 
+    # 6. Drop empty heading markers ("##" alone on a line) left by the LLM.
+    text = re.sub(r"^#{1,6}[ \t]*$", "", text, flags=re.MULTILINE)
+
     return text
 
 
@@ -499,7 +508,8 @@ class _Section:
         self.heading_lower = self.heading.strip().lower()
 
 
-_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$", re.MULTILINE)
+# [ \t]+ (not \s+) so an empty "##" line can't swallow the next line as its heading.
+_HEADING_RE = re.compile(r"^(#{1,4})[ \t]+(.+)$", re.MULTILINE)
 
 # Known section heading names used to separate heading from concatenated body
 _KNOWN_SECTION_NAMES = {

@@ -211,6 +211,26 @@ class TestFixUnicodeErrors:
         assert not any("U+202F" in f for f in fixes)
 
 
+class TestEscapeBareUnderscores:
+    def test_missing_dollar_fix_leaves_math_and_keys_alone(self):
+        tex = (
+            "\\section{Intro}\\label{sec:related_work}\n"
+            "See \\ref{sec:related_work} and \\citep{smith_2020}.\n"
+            "Signal $x \\in \\mathbb{R}^{C \\times F_s}$ with $s_k$.\n"
+            "\\begin{equation}y_t = W_h h\\end{equation}\n"
+            "\\includegraphics[width=0.5\\linewidth]{charts/fig_method.png}\n"
+            "The my_variable column.\n"
+        )
+        fixed, fixes = fix_common_latex_errors(tex, ["! Missing $ inserted."])
+        assert "\\label{sec:related_work}" in fixed
+        assert "\\ref{sec:related_work}" in fixed
+        assert "\\citep{smith_2020}" in fixed
+        assert "F_s}$ with $s_k$" in fixed
+        assert "y_t = W_h h" in fixed
+        assert "{charts/fig_method.png}" in fixed
+        assert "my\\_variable" in fixed
+
+
 # ---------------------------------------------------------------------------
 # _run_pdflatex — bytes mode decoding
 # ---------------------------------------------------------------------------
