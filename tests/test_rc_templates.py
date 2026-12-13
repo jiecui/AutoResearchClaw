@@ -37,6 +37,7 @@ from researchclaw.templates.converter import (
     _next_table_num,
     _next_figure_num,
     check_paper_completeness,  # noqa: F401
+    _sanitize_latex_output,
 )
 
 
@@ -230,6 +231,31 @@ class TestParseSections:
         md = "# Abstract\nContent"
         sections = _parse_sections(md)
         assert sections[0].heading_lower == "abstract"
+
+
+class TestMergeBracketCites:
+    def test_math_interval_bracket_is_not_swallowed(self) -> None:
+        tex = (
+            "whenever $t \\in [a, b)$ holds, see \\cite{dan2024sz} and "
+            "[\\cite{x2020a}, \\cite{y2021b}] end."
+        )
+        out = _sanitize_latex_output(tex, bib_entries={"Doe et al., 2020": "doe2020x"})
+        assert "$t \\in [a, b)$ holds, see \\cite{dan2024sz} and" in out
+        assert "\\cite{x2020a, y2021b} end." in out
+
+
+class TestEmptyHeadingMarker:
+    def test_empty_heading_does_not_swallow_next_line(self) -> None:
+        md = (
+            "# Title\n**Paper**\n\n# Introduction\nIntro text.\n\n##\n\n"
+            "![Figure 6: Taxonomy](charts/fig_taxonomy.png)\n\n"
+            "# Method\nBody.\n"
+        )
+        tex = markdown_to_latex(md, NEURIPS_2025)
+        assert "section{!" not in tex
+        assert "\\#\\#" not in tex
+        assert "fig_taxonomy.png" in tex
+        assert r"\section{Method}" in tex
 
 
 class TestExtractTitle:
