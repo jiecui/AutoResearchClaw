@@ -236,6 +236,9 @@ experiment:
     # Graphviz diagrams; the LaTeX export then embeds the PDF. Image-model
     # figures (Gemini/local) are raster and stay PNG.
     vector_pdf: false
+    # Reject data charts whose plotted numbers are not in the experiment
+    # results (rejected charts are moved to charts/rejected/).
+    require_real_data: true
     strict_mode: false
     dpi: 300
 

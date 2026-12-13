@@ -16,6 +16,10 @@ import re
 from typing import Any
 
 from researchclaw.agents.base import BaseAgent, AgentStepResult
+from researchclaw.agents.figure_agent.provenance import (
+    collect_real_values,
+    find_unverified_data_values,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +34,11 @@ class CriticAgent(BaseAgent):
         llm: Any,
         *,
         strict_mode: bool = False,
+        require_real_data: bool = True,
     ) -> None:
         super().__init__(llm)
         self._strict = strict_mode
+        self._require_real_data = require_real_data
 
     # ------------------------------------------------------------------
     # Public API
@@ -55,6 +61,11 @@ class CriticAgent(BaseAgent):
             condition_summaries = context.get("condition_summaries", {})
             metrics_summary = context.get("metrics_summary", {})
             metric_key = context.get("metric_key", "primary_metric")
+            real_values = collect_real_values(
+                condition_summaries,
+                metrics_summary,
+                context.get("experiment_results", {}),
+            )
 
             # Build script lookup
             script_map: dict[str, dict[str, Any]] = {}
@@ -93,6 +104,7 @@ class CriticAgent(BaseAgent):
                     condition_summaries=condition_summaries,
                     metrics_summary=metrics_summary,
                     metric_key=metric_key,
+                    real_values=real_values,
                 )
                 reviews.append(review)
                 if not review["passed"]:
@@ -130,9 +142,27 @@ class CriticAgent(BaseAgent):
         condition_summaries: dict[str, Any],
         metrics_summary: dict[str, Any],
         metric_key: str,
+        real_values: list[float] | None = None,
     ) -> dict[str, Any]:
         """Review a single rendered figure on four dimensions."""
         issues: list[dict[str, str]] = []
+
+        # Dimension 0: every plotted number must come from the results
+        if self._require_real_data and script_code:
+            invented = find_unverified_data_values(script_code, real_values or [])
+            if invented:
+                issues.append({
+                    "type": "data_provenance",
+                    "severity": "critical",
+                    "message": (
+                        "Chart data contains values not found in the experiment "
+                        f"results: {invented[:8]}. Plot only exact values from the "
+                        "provided experiment data, and compute positions/ticks "
+                        "programmatically. Never invent, estimate, or recall "
+                        "numbers; if the data for this chart does not exist, it "
+                        "cannot be made."
+                    ),
+                })
 
         # Dimension 1: Numerical accuracy
         num_issues = self._check_numerical_accuracy(

@@ -2300,8 +2300,10 @@ def _execute_export_publish(
                               "ablation", "comparison", "analysis")
                 )
                 # BUG-R49-02: Exempt protocol/setup sections from strict mode
+                # (judged on the innermost heading of the section path).
+                _uv_leaf = _uv_section_lower.split(" > ")[-1]
                 if _uv_is_strict and any(
-                    kw in _uv_section_lower for kw in _STRICT_EXEMPT_KW
+                    kw in _uv_leaf for kw in _STRICT_EXEMPT_KW
                 ):
                     _uv_is_strict = False
                 if _uv_is_strict or _uv.in_table:

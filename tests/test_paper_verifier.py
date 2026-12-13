@@ -128,6 +128,24 @@ Compared to prior work reporting 95.5 accuracy, our result is lower.
         assert result.severity == "WARN"
         assert result.lenient_violations >= 1
 
+    def test_fabricated_in_results_subsection_rejects(self):
+        reg = _make_registry(conditions={"A": {0: 80.0}})
+        tex = r"""
+\section{Results}
+\subsection{Systematic Review Findings}
+The search identified 147 studies, of which 87 met inclusion criteria.
+\subsection{Implementation Details}
+We trained for 37 epochs.
+\section{Discussion}
+Prior work reports 64.2 sensitivity.
+"""
+        result = verify_paper(tex, reg)
+        assert result.severity == "REJECT"
+        by_value = {u.value: u for u in result.unverified_numbers}
+        assert by_value[147.0].section == "Results > Systematic Review Findings"
+        assert result.strict_violations == 2  # 147 and 87; setup + discussion exempt
+        assert result.lenient_violations == 2
+
     def test_numbers_in_cite_skipped(self):
         reg = _make_registry(conditions={"A": {0: 80.0}})
         tex = r"""

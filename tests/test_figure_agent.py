@@ -623,6 +623,36 @@ class TestCriticAgent:
         assert result.success
         assert result.data["reviews"][0]["passed"] is False
 
+    def test_invented_chart_data_is_critical(self):
+        from researchclaw.agents.figure_agent.critic import CriticAgent
+        agent = CriticAgent(_FakeLLM(json.dumps({"quality_score": 9, "issues": []})))
+        real = {"cnn": {"metrics": {"auroc_mean": 0.7134}}, "lr": {"metrics": {"auroc_mean": 0.6521}}}
+        script = (
+            "fig, ax = plt.subplots(figsize=(6, 4))\n"
+            "labels = ['CNN', 'LR']\n"
+            "auroc = [0.713, {second}]\n"
+            "ax.bar(range(2), auroc, color=['#4477AA', '#EE6677'])\n"
+            "ax.set_xlabel('Method')\nax.set_ylabel('AUROC')\nax.set_title('T')\n"
+            "fig.savefig('x.png')\nplt.close(fig)"
+        )
+
+        def review(second: str) -> dict:
+            return agent.execute({
+                "rendered": [{"figure_id": "fig_1", "success": True, "title": "T"}],
+                "scripts": [{"figure_id": "fig_1", "script": script.format(second=second)}],
+                "condition_summaries": {},
+                "metrics_summary": {},
+                "experiment_results": real,
+                "metric_key": "auroc",
+            }).data["reviews"][0]
+
+        real_review = review("0.652")
+        assert not any(i["type"] == "data_provenance" for i in real_review["issues"])
+        fake_review = review("0.871")
+        assert fake_review["passed"] is False
+        issue = next(i for i in fake_review["issues"] if i["type"] == "data_provenance")
+        assert "0.871" in issue["message"]
+
 
 # =========================================================================
 # Integrator Agent tests
@@ -735,6 +765,64 @@ class TestIntegratorAgent:
 # =========================================================================
 
 class TestOrchestrator:
+    def test_charts_with_invented_numbers_are_rejected(self, tmp_path):
+        from researchclaw.agents.base import AgentStepResult
+        from researchclaw.agents.figure_agent.orchestrator import (
+            FigureAgentConfig, FigureOrchestrator,
+        )
+
+        charts = tmp_path / "charts"
+        charts.mkdir()
+        scripts = {
+            "fig_real": "auroc = [0.713, 0.652]\nax.bar(range(2), auroc)\n",
+            "fig_fake": "counts = [42, 31, 27]\nax.bar(range(3), counts)\n",
+        }
+
+        def ok(**data):
+            return AgentStepResult(success=True, data=data)
+
+        class _Planner:
+            def execute(self, ctx):
+                return ok(figures=[{"figure_id": f} for f in scripts])
+
+        class _CodeGen:
+            def execute(self, ctx):
+                return ok(scripts=[
+                    {"figure_id": f["figure_id"], "script": scripts[f["figure_id"]]}
+                    for f in ctx["figures"]
+                ])
+
+        class _Renderer:
+            def execute(self, ctx):
+                out = []
+                for s in ctx["scripts"]:
+                    for ext in (".png", ".pdf"):
+                        (charts / f"{s['figure_id']}{ext}").write_bytes(b"x")
+                    out.append({"figure_id": s["figure_id"], "success": True,
+                                "output_path": str(charts / f"{s['figure_id']}.png")})
+                return ok(rendered=out)
+
+        orch = FigureOrchestrator(
+            _FakeLLM(json.dumps({"quality_score": 9, "issues": []})),
+            FigureAgentConfig(max_iterations=2),
+            stage_dir=tmp_path,
+        )
+        orch._planner, orch._codegen, orch._renderer = _Planner(), _CodeGen(), _Renderer()
+        orch._critic._check_rendered_image = lambda path: []
+
+        rendered = orch._run_code_pipeline(
+            code_figures=[{}],
+            context={"experiment_results": {"cnn": 0.7134, "lr": 0.6521}},
+            output_dir=charts,
+        )
+
+        assert [r["figure_id"] for r in rendered] == ["fig_real"]
+        assert (charts / "fig_real.png").is_file()
+        assert not (charts / "fig_fake.png").exists()
+        assert (charts / "rejected" / "fig_fake.png").is_file()
+        assert (charts / "rejected" / "fig_fake.pdf").is_file()
+        assert json.loads((tmp_path / "rejected_figures.json").read_text()) == ["fig_fake"]
+
     def test_orchestrate_basic(self, tmp_path):
         from researchclaw.agents.figure_agent.orchestrator import (
             FigureAgentConfig, FigureOrchestrator,

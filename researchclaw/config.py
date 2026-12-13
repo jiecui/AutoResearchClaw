@@ -556,6 +556,8 @@ class FigureAgentConfig:
     vector_pdf: bool = False
     # Critic
     strict_mode: bool = False
+    # Reject data charts that plot numbers not found in the experiment results
+    require_real_data: bool = True
     # Output
     dpi: int = 300
 
@@ -1486,6 +1488,7 @@ def _parse_figure_agent_config(data: dict[str, Any]) -> FigureAgentConfig:
         graphviz_dot_path=str(data.get("graphviz_dot_path") or "dot"),
         vector_pdf=bool(data.get("vector_pdf", False)),
         strict_mode=bool(data.get("strict_mode", False)),
+        require_real_data=bool(data.get("require_real_data", True)),
         dpi=_safe_int(data.get("dpi"), 300),
     )
 

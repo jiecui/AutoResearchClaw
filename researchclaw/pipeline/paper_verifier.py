@@ -47,9 +47,10 @@ _NUMBER_RE = re.compile(
 
 # Section header patterns (LaTeX)
 _SECTION_RE = re.compile(
-    r"\\(?:section|subsection|subsubsection|paragraph)\*?\{([^}]+)\}",
+    r"\\(section|subsection|subsubsection|paragraph)\*?\{([^}]+)\}",
     re.IGNORECASE,
 )
+_SECTION_LEVELS = {"section": 1, "subsection": 2, "subsubsection": 3, "paragraph": 4}
 
 # Patterns to SKIP (numbers inside these are not checked)
 _SKIP_PATTERNS = [
@@ -292,14 +293,21 @@ def verify_paper_file(
 def _parse_sections(tex_text: str) -> list[tuple[int, str]]:
     """Parse section headings and their line positions.
 
-    Returns list of (line_index, section_name) sorted by line_index.
+    Returns list of (line_index, section_path) sorted by line_index. Nested
+    headings carry their parents ("Results > Review Findings") so numbers in
+    a subsection are judged by the enclosing section too.
     """
     sections: list[tuple[int, str]] = []
+    stack: list[tuple[int, str]] = []
     lines = tex_text.split("\n")
     for i, line in enumerate(lines):
         m = _SECTION_RE.search(line)
         if m:
-            sections.append((i, m.group(1).strip()))
+            level = _SECTION_LEVELS[m.group(1).lower()]
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, m.group(2).strip()))
+            sections.append((i, " > ".join(name for _, name in stack)))
     return sections
 
 
@@ -326,15 +334,20 @@ def _is_strict_section(section_lower: str, strict_set: set[str]) -> bool:
     BUG-R49-02: Sections like "Datasets and Evaluation Protocol" contain
     the keyword "evaluation" but describe protocol parameters, not results.
     Such sections are exempted when they also contain a setup/protocol keyword.
+
+    *section_lower* may be a path ("results > review findings"): the
+    innermost heading decides exemption, and any heading on the path can
+    make it strict.
     """
     if not section_lower:
         return False
-    for strict_name in strict_set:
-        if strict_name in section_lower:
-            # Check for exemption: if the section also contains a
-            # setup/protocol keyword, it's not a results section.
-            if any(kw in section_lower for kw in _STRICT_EXEMPT_KEYWORDS):
-                return False
+    parts = [p.strip() for p in section_lower.split(" > ")]
+    if any(kw in parts[-1] for kw in _STRICT_EXEMPT_KEYWORDS):
+        return False
+    for part in parts:
+        if any(kw in part for kw in _STRICT_EXEMPT_KEYWORDS):
+            continue
+        if any(strict_name in part for strict_name in strict_set):
             return True
     return False
 
@@ -458,7 +471,8 @@ def _check_condition_names(
     sections = _parse_sections(tex_text)
     for i, line in enumerate(lines):
         section = _section_at_line(sections, i)
-        if not section or section.lower() not in _strict_sections_lower:
+        leaf = section.split(" > ")[-1] if section else ""
+        if not leaf or leaf.lower() not in _strict_sections_lower:
             continue
         # Find \textbf{CondName} or \textit{CondName} in prose
         for m in re.finditer(r"\\text(?:bf|it)\{([^}]+)\}", line):

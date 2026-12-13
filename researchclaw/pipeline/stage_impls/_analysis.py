@@ -683,6 +683,7 @@ Generated: {_utcnow_iso()}
                 graphviz_dot_path=config.experiment.figure_agent.graphviz_dot_path,
                 vector_pdf=config.experiment.figure_agent.vector_pdf,
                 strict_mode=config.experiment.figure_agent.strict_mode,
+                require_real_data=config.experiment.figure_agent.require_real_data,
                 dpi=config.experiment.figure_agent.dpi,
             )
             _fa = FigureOrchestrator(llm, _fa_cfg, stage_dir=stage_dir)

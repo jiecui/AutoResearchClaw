@@ -80,6 +80,8 @@ class FigureAgentConfig:
     vector_pdf: bool = False
     # Critic
     strict_mode: bool = False  # if True, any issue = fail
+    # Reject data charts that plot numbers not found in the experiment results
+    require_real_data: bool = True
     # Output
     dpi: int = 300
 
@@ -190,6 +192,7 @@ class FigureOrchestrator(AgentOrchestrator):
         self._critic = CriticAgent(
             llm,
             strict_mode=cfg.strict_mode,
+            require_real_data=cfg.require_real_data,
         )
 
         # Image agent for conceptual/architectural figures
@@ -419,6 +422,7 @@ class FigureOrchestrator(AgentOrchestrator):
         # Phase 2+3+4: CodeGen → Render → Critic (with retry)
         critic_feedback: list[dict[str, Any]] = []
         final_rendered: list[dict[str, Any]] = []
+        unproven: set[str] = set()  # still plotting numbers not in the results
 
         for iteration in range(self.max_iterations):
             self.logger.info(
@@ -485,6 +489,7 @@ class FigureOrchestrator(AgentOrchestrator):
                 "scripts": scripts,
                 "condition_summaries": context.get("condition_summaries", {}),
                 "metrics_summary": context.get("metrics_summary", {}),
+                "experiment_results": context.get("experiment_results", {}),
                 "metric_key": context.get("metric_key", "primary_metric"),
             })
             self._accumulate(critic_result)
@@ -492,6 +497,16 @@ class FigureOrchestrator(AgentOrchestrator):
             reviews = critic_result.data.get("reviews", [])
             all_passed = critic_result.data.get("all_passed", False)
             self._save_artifact(f"reviews_{iteration}.json", reviews)
+            for r in reviews:
+                fid = r.get("figure_id")
+                if not isinstance(fid, str):
+                    continue
+                if any(
+                    i.get("type") == "data_provenance" for i in r.get("issues", [])
+                ):
+                    unproven.add(fid)
+                else:
+                    unproven.discard(fid)
 
             if all_passed:
                 self.logger.info(
@@ -521,7 +536,36 @@ class FigureOrchestrator(AgentOrchestrator):
                 len(failed_ids), len(rendered),
             )
 
+        if unproven:
+            final_rendered = self._reject_unproven(final_rendered, unproven, output_dir)
         return final_rendered
+
+    def _reject_unproven(
+        self,
+        rendered: list[dict[str, Any]],
+        unproven: set[str],
+        output_dir: Path,
+    ) -> list[dict[str, Any]]:
+        """Drop charts whose data isn't in the results; park files in rejected/."""
+        rejected_dir = output_dir / "rejected"
+        kept: list[dict[str, Any]] = []
+        for r in rendered:
+            fid = r.get("figure_id")
+            if fid not in unproven:
+                kept.append(r)
+                continue
+            rejected_dir.mkdir(parents=True, exist_ok=True)
+            for ext in (".png", ".pdf"):
+                f = output_dir / f"{sanitize_figure_id(str(fid))}{ext}"
+                if f.is_file():
+                    f.replace(rejected_dir / f.name)
+        self.logger.warning(
+            "Rejected %d chart(s) that plot numbers not found in the "
+            "experiment results: %s",
+            len(unproven), sorted(unproven),
+        )
+        self._save_artifact("rejected_figures.json", sorted(unproven))
+        return kept
 
     # ------------------------------------------------------------------
     # Nano Banana pipeline (conceptual/architectural images)
