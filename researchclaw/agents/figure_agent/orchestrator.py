@@ -3,7 +3,7 @@
 Flow:
   Decision Agent → analyzes paper → decides what figures are needed
     ├── code figures  → Planner → CodeGen → Renderer → Critic → retry
-    └── image figures → Nano Banana (Gemini image generation)
+    └── image figures → Nano Banana (Gemini) or LocalImageAgent (self-hosted)
   → Integrator (combines all figures into manifest)
 
 Produces a ``FigurePlan`` consumed by paper draft and export stages.
@@ -23,6 +23,7 @@ from researchclaw.agents.figure_agent.codegen import CodeGenAgent
 from researchclaw.agents.figure_agent.critic import CriticAgent
 from researchclaw.agents.figure_agent.decision import FigureDecisionAgent
 from researchclaw.agents.figure_agent.integrator import IntegratorAgent
+from researchclaw.agents.figure_agent.local_image import LocalImageAgent
 from researchclaw.agents.figure_agent.nano_banana import NanoBananaAgent
 from researchclaw.agents.figure_agent.planner import PlannerAgent
 from researchclaw.agents.figure_agent.renderer import RendererAgent
@@ -55,6 +56,13 @@ class FigureAgentConfig:
     gemini_api_key: str = ""  # or set GEMINI_API_KEY env var
     gemini_model: str = "gemini-2.5-flash-image"
     nano_banana_enabled: bool = True  # enable/disable image generation
+    # Image backend for conceptual figures: "gemini" (Nano Banana) or "local"
+    # (self-hosted OpenAI-compatible /v1/images/generations server).
+    image_backend: str = "gemini"
+    local_image_base_url: str = "http://127.0.0.1:1234/v1"
+    local_image_model: str = ""
+    local_image_size: str = "1536x1024"
+    local_image_timeout_sec: int = 900
     # Critic
     strict_mode: bool = False  # if True, any issue = fail
     # Output
@@ -168,14 +176,29 @@ class FigureOrchestrator(AgentOrchestrator):
             strict_mode=cfg.strict_mode,
         )
 
-        # Nano Banana agent (for conceptual/architectural images)
+        # Image agent for conceptual/architectural figures
         self._nano_banana: NanoBananaAgent | None = None
         if cfg.nano_banana_enabled:
-            self._nano_banana = NanoBananaAgent(
-                llm,
-                gemini_api_key=cfg.gemini_api_key or None,
-                model=cfg.gemini_model,
-            )
+            backend = (cfg.image_backend or "gemini").strip().lower()
+            if backend == "local":
+                self._nano_banana = LocalImageAgent(
+                    llm,
+                    base_url=cfg.local_image_base_url,
+                    model=cfg.local_image_model,
+                    size=cfg.local_image_size,
+                    timeout_sec=cfg.local_image_timeout_sec,
+                )
+            else:
+                if backend != "gemini":
+                    logger.warning(
+                        "Unknown figure_agent.image_backend %r; using gemini",
+                        cfg.image_backend,
+                    )
+                self._nano_banana = NanoBananaAgent(
+                    llm,
+                    gemini_api_key=cfg.gemini_api_key or None,
+                    model=cfg.gemini_model,
+                )
 
         self._integrator = IntegratorAgent(llm)
 
@@ -457,8 +480,8 @@ class FigureOrchestrator(AgentOrchestrator):
             return []
 
         self.logger.info(
-            "Phase B: Generating %d image figures via Nano Banana",
-            len(image_figures),
+            "Phase B: Generating %d image figures via %s",
+            len(image_figures), self._nano_banana.backend_label,
         )
 
         # Assign figure IDs
@@ -480,8 +503,8 @@ class FigureOrchestrator(AgentOrchestrator):
         success_count = nb_result.data.get("count", 0)
 
         self.logger.info(
-            "Nano Banana: %d/%d images generated successfully",
-            success_count, len(image_figures),
+            "%s: %d/%d images generated successfully",
+            self._nano_banana.backend_label, success_count, len(image_figures),
         )
 
         return generated

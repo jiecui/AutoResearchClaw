@@ -673,6 +673,11 @@ Generated: {_utcnow_iso()}
                 gemini_api_key=config.experiment.figure_agent.gemini_api_key,
                 gemini_model=config.experiment.figure_agent.gemini_model,
                 nano_banana_enabled=config.experiment.figure_agent.nano_banana_enabled,
+                image_backend=config.experiment.figure_agent.image_backend,
+                local_image_base_url=config.experiment.figure_agent.local_image_base_url,
+                local_image_model=config.experiment.figure_agent.local_image_model,
+                local_image_size=config.experiment.figure_agent.local_image_size,
+                local_image_timeout_sec=config.experiment.figure_agent.local_image_timeout_sec,
                 strict_mode=config.experiment.figure_agent.strict_mode,
                 dpi=config.experiment.figure_agent.dpi,
             )

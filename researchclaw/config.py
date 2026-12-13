@@ -534,6 +534,13 @@ class FigureAgentConfig:
     gemini_api_key: str = ""  # or set GEMINI_API_KEY / GOOGLE_API_KEY env var
     gemini_model: str = "gemini-2.5-flash-image"
     nano_banana_enabled: bool = True  # enable/disable Gemini image generation
+    # Image backend for conceptual figures: "gemini" (Nano Banana) or "local"
+    # (self-hosted OpenAI-compatible /v1/images/generations server).
+    image_backend: str = "gemini"
+    local_image_base_url: str = "http://127.0.0.1:1234/v1"
+    local_image_model: str = ""
+    local_image_size: str = "1536x1024"
+    local_image_timeout_sec: int = 900
     # Critic
     strict_mode: bool = False
     # Output
@@ -1450,6 +1457,13 @@ def _parse_figure_agent_config(data: dict[str, Any]) -> FigureAgentConfig:
         gemini_api_key=data.get("gemini_api_key", ""),
         gemini_model=data.get("gemini_model", "gemini-2.5-flash-image"),
         nano_banana_enabled=bool(data.get("nano_banana_enabled", True)),
+        image_backend=str(data.get("image_backend") or "gemini"),
+        local_image_base_url=str(
+            data.get("local_image_base_url") or "http://127.0.0.1:1234/v1"
+        ),
+        local_image_model=str(data.get("local_image_model") or ""),
+        local_image_size=str(data.get("local_image_size") or "1536x1024"),
+        local_image_timeout_sec=_safe_int(data.get("local_image_timeout_sec"), 900),
         strict_mode=bool(data.get("strict_mode", False)),
         dpi=_safe_int(data.get("dpi"), 300),
     )

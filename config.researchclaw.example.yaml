@@ -216,6 +216,15 @@ experiment:
     nano_banana_enabled: true
     # gemini_api_key: ""  # or set GEMINI_API_KEY env var
     gemini_model: "gemini-2.5-flash-image"
+    # Image backend for conceptual figures (needs nano_banana_enabled: true):
+    #   "gemini" = Nano Banana above; "local" = self-hosted server exposing an
+    #   OpenAI-compatible POST /v1/images/generations (e.g. stable-diffusion.cpp
+    #   sd-server running Ideogram 4.6 dev). No API key needed for "local".
+    image_backend: "gemini"
+    # local_image_base_url: "http://127.0.0.1:1234/v1"
+    # local_image_model: ""            # optional; sent as "model" if set
+    # local_image_size: "1536x1024"    # WIDTHxHEIGHT
+    # local_image_timeout_sec: 900     # local generation can take minutes
     strict_mode: false
     dpi: 300
 

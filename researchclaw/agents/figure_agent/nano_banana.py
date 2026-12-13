@@ -66,6 +66,8 @@ class NanoBananaAgent(BaseAgent):
     """
 
     name = "nano_banana"
+    # Recorded as ``backend`` on each generated-figure entry.
+    backend_label = "nano_banana"
 
     def __init__(
         self,
@@ -130,10 +132,11 @@ class NanoBananaAgent(BaseAgent):
                 data={"generated": [], "count": 0},
             )
 
-        if not self._api_key:
+        config_error = self._missing_config_error()
+        if config_error:
             return self._make_result(
                 success=False,
-                error="No Gemini API key configured for Nano Banana",
+                error=config_error,
                 data={"generated": [], "count": 0},
             )
 
@@ -176,7 +179,7 @@ class NanoBananaAgent(BaseAgent):
                         "caption": description or "",
                         "prompt": prompt,
                         "success": True,
-                        "backend": "nano_banana",
+                        "backend": self.backend_label,
                     })
                     logger.info(
                         "Generated %s: %s", figure_id, output_path
@@ -186,19 +189,19 @@ class NanoBananaAgent(BaseAgent):
                         "figure_id": figure_id,
                         "success": False,
                         "error": "Generation returned no image",
-                        "backend": "nano_banana",
+                        "backend": self.backend_label,
                     })
 
             except Exception as e:
                 logger.warning(
-                    "Failed to generate %s via Nano Banana: %s",
-                    figure_id, e,
+                    "Failed to generate %s via %s: %s",
+                    figure_id, self.backend_label, e,
                 )
                 generated.append({
                     "figure_id": figure_id,
                     "success": False,
                     "error": str(e),
-                    "backend": "nano_banana",
+                    "backend": self.backend_label,
                 })
 
         success_count = sum(1 for g in generated if g.get("success"))
@@ -215,6 +218,12 @@ class NanoBananaAgent(BaseAgent):
     # ------------------------------------------------------------------
     # Prompt building
     # ------------------------------------------------------------------
+
+    def _missing_config_error(self) -> str:
+        """Return an error message if the backend can't run, else ''."""
+        if not self._api_key:
+            return "No Gemini API key configured for Nano Banana"
+        return ""
 
     def _build_prompt(
         self,

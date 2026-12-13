@@ -885,6 +885,22 @@ class TestFigureAgentConfig:
         assert cfg.gemini_model == "gemini-test"
         assert cfg.nano_banana_enabled is False
 
+    def test_parse_local_image_fields(self):
+        from researchclaw.config import _parse_figure_agent_config
+        cfg = _parse_figure_agent_config({
+            "image_backend": "local",
+            "local_image_base_url": "http://localhost:9999/v1",
+            "local_image_model": "ideogram",
+            "local_image_size": "1024x1024",
+            "local_image_timeout_sec": 60,
+        })
+        assert cfg.image_backend == "local"
+        assert cfg.local_image_base_url == "http://localhost:9999/v1"
+        assert cfg.local_image_model == "ideogram"
+        assert cfg.local_image_size == "1024x1024"
+        assert cfg.local_image_timeout_sec == 60
+        assert _parse_figure_agent_config({"dpi": 300}).image_backend == "gemini"
+
     def test_parse_empty(self):
         from researchclaw.config import _parse_figure_agent_config
         cfg = _parse_figure_agent_config({})
@@ -896,6 +912,117 @@ class TestFigureAgentConfig:
         ec = ExperimentConfig()
         assert hasattr(ec, "figure_agent")
         assert ec.figure_agent.enabled is True
+
+
+# =========================================================================
+# Local image backend tests
+# =========================================================================
+
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_IMAGE_FIGURE = {
+    "figure_id": "fig_method",
+    "figure_type": "method_flowchart",
+    "description": "Three-stage pipeline: encoder, retriever, decoder",
+    "section": "Method",
+}
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict[str, Any]):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TestLocalImageAgent:
+    def test_writes_png_from_b64_response(self, tmp_path):
+        import base64
+        from researchclaw.agents.figure_agent.local_image import LocalImageAgent
+
+        requests = []
+
+        def fake_urlopen(req, timeout=None):
+            requests.append((req, timeout))
+            return _FakeHTTPResponse(
+                {"data": [{"b64_json": base64.b64encode(_PNG_BYTES).decode()}]}
+            )
+
+        agent = LocalImageAgent(
+            _FakeLLM(), base_url="http://img.local:1234/v1/",
+            size="1024x768", timeout_sec=42,
+        )
+        with mock.patch(
+            "researchclaw.agents.figure_agent.local_image.urllib.request.urlopen",
+            side_effect=fake_urlopen,
+        ):
+            result = agent.execute({
+                "image_figures": [dict(_IMAGE_FIGURE)],
+                "topic": "Retrieval-augmented generation",
+                "output_dir": str(tmp_path),
+            })
+
+        assert result.success is True
+        assert result.data["count"] == 1
+        entry = result.data["generated"][0]
+        assert entry["backend"] == "local_image"
+        assert (tmp_path / "fig_method.png").read_bytes() == _PNG_BYTES
+
+        req, timeout = requests[0]
+        assert req.full_url == "http://img.local:1234/v1/images/generations"
+        assert timeout == 42
+        body = json.loads(req.data)
+        assert body["size"] == "1024x768"
+        assert "model" not in body
+        assert "Three-stage pipeline" in body["prompt"]
+
+    def test_unreachable_server_fails_gracefully(self, tmp_path):
+        import urllib.error
+        from researchclaw.agents.figure_agent.local_image import LocalImageAgent
+
+        agent = LocalImageAgent(_FakeLLM(), base_url="http://127.0.0.1:9/v1")
+        with mock.patch(
+            "researchclaw.agents.figure_agent.local_image.urllib.request.urlopen",
+            side_effect=urllib.error.URLError("connection refused"),
+        ):
+            result = agent.execute({
+                "image_figures": [dict(_IMAGE_FIGURE)],
+                "topic": "t",
+                "output_dir": str(tmp_path),
+            })
+
+        assert result.success is False
+        assert result.data["generated"][0]["success"] is False
+        assert not (tmp_path / "fig_method.png").exists()
+
+    def test_orchestrator_selects_backend(self):
+        from researchclaw.agents.figure_agent.local_image import LocalImageAgent
+        from researchclaw.agents.figure_agent.nano_banana import NanoBananaAgent
+        from researchclaw.agents.figure_agent.orchestrator import (
+            FigureAgentConfig, FigureOrchestrator,
+        )
+
+        local = FigureOrchestrator(
+            _FakeLLM(), FigureAgentConfig(image_backend="local"),
+        )
+        assert isinstance(local._nano_banana, LocalImageAgent)
+
+        gemini = FigureOrchestrator(
+            _FakeLLM(), FigureAgentConfig(image_backend="gemini"),
+        )
+        assert type(gemini._nano_banana) is NanoBananaAgent
+
+        disabled = FigureOrchestrator(
+            _FakeLLM(),
+            FigureAgentConfig(image_backend="local", nano_banana_enabled=False),
+        )
+        assert disabled._nano_banana is None
 
 
 # =========================================================================
