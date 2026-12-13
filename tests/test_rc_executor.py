@@ -2742,6 +2742,60 @@ class TestTimeoutAwareRefine:
         assert "never reported `best_loss`" in prompts[1]
         assert "final_auroc" in prompts[1]
 
+    def test_runtime_repair_that_loses_the_metric_is_reverted(
+        self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle
+    ) -> None:
+        import sys
+
+        self._prepare_timed_out_run(run_dir)
+        stage_dir = run_dir / "stage-13"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        cfg = RCConfig.from_dict({
+            "project": {"name": "rc-test", "mode": "docs-first"},
+            "research": {"topic": "test topic", "domains": ["ml"]},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "local"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:1234/v1",
+                "api_key_env": "RC_TEST_KEY",
+                "api_key": "inline-test-key",
+                "primary_model": "fake-model",
+            },
+            "experiment": {
+                "mode": "sandbox",
+                "time_budget_sec": 120,
+                "max_iterations": 1,
+                "metric_key": "best_loss",
+                "metric_direction": "minimize",
+                "sandbox": {"python_path": sys.executable},
+            },
+        }, project_root=tmp_path, check_paths=False)
+        working = (
+            "```python\nimport sys\n"
+            "print('FutureWarning: penalty is deprecated', file=sys.stderr)\n"
+            "print('best_loss: 0.1')\n```"
+        )
+        broken_fix = "```python\nprint('done')\n```"
+
+        class _SeqLLM(FakeLLMClient):
+            def chat(self, messages, **kwargs):
+                self.response_text = working if not self.calls else broken_fix
+                return super().chat(messages, **kwargs)
+
+        rc_executor._execute_iterative_refine(
+            stage_dir, run_dir, cfg, adapters, llm=_SeqLLM(),
+        )
+
+        log = json.loads((stage_dir / "refinement_log.json").read_text())
+        it = log["iterations"][0]
+        assert it["sandbox_after_fix"]["metrics"] == {}
+        assert it["runtime_repair_reverted"] is True
+        assert it["metric"] == pytest.approx(0.1)
+        assert log["best_metric"] == pytest.approx(0.1)
+        assert "best_loss" in (stage_dir / "experiment_v1" / "main.py").read_text()
+
 
 # ── R4-2: Data Integrity Enforcement Tests ───────────────────────────
 

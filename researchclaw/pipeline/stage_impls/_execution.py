@@ -1370,6 +1370,7 @@ def _execute_iterative_refine(
                         repaired_files = dict(candidate_files)
                         repaired_files["main.py"] = single
                 if repaired_files:
+                    _pre_repair_files = dict(candidate_files)
                     # BUG-106 fix: merge instead of replace to preserve
                     # supporting modules (trainers.py, utils.py, etc.)
                     merged = dict(candidate_files)
@@ -1385,17 +1386,34 @@ def _execute_iterative_refine(
                         version_dir,
                         timeout_sec=config.experiment.time_budget_sec,
                     )
-                    metric_val = _find_metric(rerun2.metrics, metric_key)
+                    _metric_after_fix = _find_metric(rerun2.metrics, metric_key)
                     iter_record["sandbox_after_fix"] = {
                         "returncode": rerun2.returncode,
                         "metrics": rerun2.metrics,
                         "elapsed_sec": rerun2.elapsed_sec,
                         "timed_out": rerun2.timed_out,
                     }
-                    iter_record["metric"] = metric_val
-                    iter_record["runtime_repaired"] = True
+                    if _metric_after_fix is not None or metric_val is None:
+                        metric_val = _metric_after_fix
+                        iter_record["metric"] = metric_val
+                        iter_record["runtime_repaired"] = True
+                    else:
+                        # The "fix" lost a valid result (runtime issues are
+                        # often just warnings): keep the working version.
+                        candidate_files = _pre_repair_files
+                        _write_project(version_dir, candidate_files)
+                        iter_record["runtime_repair_reverted"] = True
+                        logger.warning(
+                            "Stage 13 iteration %d: runtime repair lost %s; "
+                            "keeping the pre-repair version",
+                            iteration, metric_key,
+                        )
 
-            _last_run = iter_record.get("sandbox_after_fix") or iter_record.get("sandbox") or {}
+            _last_run = (
+                iter_record.get("sandbox")
+                if iter_record.get("runtime_repair_reverted")
+                else iter_record.get("sandbox_after_fix") or iter_record.get("sandbox")
+            ) or {}
             missing_metric_keys = (
                 list(_last_run.get("metrics") or {})
                 if metric_val is None
