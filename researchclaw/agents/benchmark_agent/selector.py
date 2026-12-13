@@ -169,6 +169,9 @@ class SelectorAgent(BaseAgent):
             "- CRITICAL: Only select benchmarks that are RELEVANT to the research "
             "topic's domain. Do NOT select image classification datasets (CIFAR, "
             "MNIST) for non-image tasks like PDE solvers, RL, or optimization.\n"
+            "- If NONE of the available benchmarks (or baselines) fits the topic, "
+            "set primary_benchmark to \"\" and return empty lists; name suitable "
+            "datasets in experiment_notes instead.\n"
             "- CRITICAL: Baselines must be COMPETING METHODS, not optimizers. "
             "SGD/Adam/AdamW/Cosine LR are NOT baselines — they are training "
             "tools. Baselines must be alternative approaches to the same problem."
@@ -307,15 +310,33 @@ class SelectorAgent(BaseAgent):
             selected_base = ranked_base[:self._min_base]
             selection = {}
 
-        # 4. Fallback: ensure minimums
-        if len(selected_bench) < self._min_bench and ranked_bench:
+        # 4. Fallback: ensure minimums — unless the LLM was asked and none of
+        # its picks are candidates (nothing relevant): padding would then add
+        # off-topic datasets/baselines (e.g. CIFAR-10 for an EEG study).
+        _llm_found_no_bench = bool(selection) and not selected_bench
+        _llm_found_no_base = bool(selection) and not selected_base
+        if _llm_found_no_bench or _llm_found_no_base:
+            self.logger.info(
+                "LLM selection matched no candidate %s; not padding with "
+                "top-ranked entries",
+                "benchmarks" if _llm_found_no_bench else "baselines",
+            )
+        if (
+            len(selected_bench) < self._min_bench
+            and ranked_bench
+            and not _llm_found_no_bench
+        ):
             for b in ranked_bench:
                 if b not in selected_bench:
                     selected_bench.append({**b, "role": "secondary"})
                 if len(selected_bench) >= self._min_bench:
                     break
 
-        if len(selected_base) < self._min_base and ranked_base:
+        if (
+            len(selected_base) < self._min_base
+            and ranked_base
+            and not _llm_found_no_base
+        ):
             for bl in ranked_base:
                 if bl not in selected_base:
                     selected_base.append(bl)

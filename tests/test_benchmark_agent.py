@@ -322,6 +322,26 @@ class TestSelector:
         assert len(result.data["selected_benchmarks"]) >= 1
         assert len(result.data["selected_baselines"]) >= 2
 
+    def test_execute_does_not_pad_when_nothing_is_relevant(
+        self, benchmarks: list[dict], baselines: list[dict],
+    ) -> None:
+        from researchclaw.agents.benchmark_agent.selector import SelectorAgent
+        llm = FakeLLM([json.dumps({
+            "primary_benchmark": "CHB-MIT",  # not a candidate
+            "secondary_benchmarks": [],
+            "selected_baselines": [],
+            "rationale": "None of the available benchmarks fit EEG seizure prediction.",
+            "experiment_notes": "Use CHB-MIT scalp EEG.",
+        })])
+        agent = SelectorAgent(llm, min_benchmarks=1, min_baselines=2)
+        result = agent.execute({
+            "topic": "Seizure prediction from scalp EEG",
+            "survey": {"benchmarks": benchmarks, "baselines": baselines},
+        })
+        assert result.success
+        assert result.data["selected_benchmarks"] == []
+        assert result.data["experiment_notes"] == "Use CHB-MIT scalp EEG."
+
 
 # ---------------------------------------------------------------------------
 # Acquirer tests

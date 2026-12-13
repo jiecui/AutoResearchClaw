@@ -271,7 +271,11 @@ class BenchmarkOrchestrator(AgentOrchestrator):
         self._save_artifact("selection_results.json", selection)
 
         # ── Phase 3+4: Acquire + Validate (with retry) ───────────
-        for iteration in range(self.max_iterations):
+        if not plan.selected_benchmarks:
+            self.logger.info(
+                "No relevant benchmarks selected; skipping code acquisition"
+            )
+        for iteration in range(self.max_iterations if plan.selected_benchmarks else 0):
             self.logger.info(
                 "Phase 3: Acquiring code (iteration %d/%d)",
                 iteration + 1, self.max_iterations,
