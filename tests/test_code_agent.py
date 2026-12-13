@@ -420,6 +420,32 @@ class TestPhase4Review:
         assert result.review_rounds == 2
         assert result.total_llm_calls == 4  # codegen + review1 + fix + review2
 
+    def test_partial_review_fix_does_not_overwrite_main(
+        self, stage_dir: Path, pm: PromptManager,
+    ) -> None:
+        review1 = json.dumps({
+            "verdict": "REVISE", "score": 4,
+            "critical_issues": ["SEED is hard-coded"], "suggestions": [],
+        })
+        # Fix reply contains only the changed file, not main.py
+        fixed = '```filename:config.py\nSEED = 7\n```'
+        review2 = '{"verdict": "APPROVE", "score": 8, "critical_issues": []}'
+        llm = FakeLLM(responses=[review1, fixed, review2])
+        agent = CodeAgent(
+            llm=llm, prompts=pm,
+            config=CodeAgentConfig(review_max_rounds=3),
+            stage_dir=stage_dir,
+        )
+        files = {
+            "main.py": 'from config import SEED\nif __name__ == "__main__":\n    print("m: 1")',
+            "config.py": "SEED = 42",
+        }
+
+        reviewed, _ = agent._phase4_review(files, topic="t", exp_plan="p", metric="m")
+
+        assert reviewed["main.py"] == files["main.py"]
+        assert reviewed["config.py"] == "SEED = 7"
+
     def test_review_disabled(
         self, stage_dir: Path, pm: PromptManager,
     ) -> None:

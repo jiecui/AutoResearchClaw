@@ -1043,7 +1043,7 @@ def _execute_code_generation(
                 repair_prompt,
                 max_tokens=_code_max_tokens,
             )
-            repaired = _extract_multi_file_blocks(repair_resp.content)
+            repaired = _extract_multi_file_blocks(repair_resp.content, ensure_main=False)
             if repaired and "main.py" in repaired:
                 files = repaired
                 for fname, code in files.items():
@@ -1179,7 +1179,7 @@ def _execute_code_generation(
                             fix_prompt,
                             max_tokens=_code_max_tokens,
                         )
-                        fixed_files = _extract_multi_file_blocks(fix_resp.content)
+                        fixed_files = _extract_multi_file_blocks(fix_resp.content, ensure_main=False)
                         if fixed_files and "main.py" in fixed_files:
                             files = fixed_files
                             for fname, code in files.items():
@@ -1351,7 +1351,7 @@ def _execute_code_generation(
                         user=regen_prompt,
                         max_tokens=_code_max_tokens,
                     )
-                    regen_files = _extract_multi_file_blocks(regen_resp.content)
+                    regen_files = _extract_multi_file_blocks(regen_resp.content, ensure_main=False)
                     if not regen_files or "main.py" not in regen_files:
                         logger.warning(
                             "Stage 10: Regen attempt %d produced no main.py",
@@ -1470,7 +1470,7 @@ def _execute_code_generation(
                         max_tokens=_code_max_tokens,
                     )
                     repaired_files = _extract_multi_file_blocks(
-                        abl_repair_resp.content
+                        abl_repair_resp.content, ensure_main=False,
                     )
                     if repaired_files and "main.py" in repaired_files:
                         files = repaired_files

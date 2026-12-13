@@ -1152,7 +1152,7 @@ def _execute_iterative_refine(
                     iteration=iteration,
                 )
             raise
-        extracted_files = _extract_multi_file_blocks(response.content)
+        extracted_files = _extract_multi_file_blocks(response.content, ensure_main=False)
         # If LLM returns only single block, treat as main.py update
         if not extracted_files:
             single_code = _extract_code_block(response.content)
@@ -1347,7 +1347,7 @@ def _execute_iterative_refine(
                             iteration=iteration,
                         )
                     raise
-                repaired_files = _extract_multi_file_blocks(repair_resp.content)
+                repaired_files = _extract_multi_file_blocks(repair_resp.content, ensure_main=False)
                 if not repaired_files:
                     single = _extract_code_block(repair_resp.content)
                     if single.strip():

@@ -597,7 +597,9 @@ def _extract_code_block(content: str) -> str:
     return stripped
 
 
-def _extract_multi_file_blocks(content: str) -> dict[str, str]:
+def _extract_multi_file_blocks(
+    content: str, *, ensure_main: bool = True,
+) -> dict[str, str]:
     """Parse LLM response containing multiple files with filename markers.
 
     Expected format::
@@ -620,6 +622,11 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
 
     Falls back to treating the entire code block as ``main.py`` if no
     ``filename:`` markers are found.
+
+    With *ensure_main* (whole-project generation) a response without
+    ``main.py`` gets its first file renamed to ``main.py``. Callers merging
+    a partial fix into existing files must pass ``ensure_main=False``, or
+    the fix (e.g. only ``config.py``) would overwrite ``main.py``.
 
     Returns a dict mapping filename → code content.
     """
@@ -666,7 +673,7 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
                 files[fname] = code.strip()
         if files:
             # Ensure there is a main.py entry point
-            if "main.py" not in files:
+            if ensure_main and "main.py" not in files:
                 # Pick the first file as main.py
                 first_key = next(iter(files))
                 files["main.py"] = files.pop(first_key)

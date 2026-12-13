@@ -935,7 +935,7 @@ class CodeAgent:
         sys_prompt = self._pm.system("code_generation")
         resp = self._chat(sys_prompt, prompt, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = self._extract_files(resp.content, ensure_main=False)
         if fixed:
             merged = dict(files)
             merged.update(fixed)
@@ -1077,7 +1077,7 @@ class CodeAgent:
         )
         resp = self._chat(sp.system, sp.user, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = self._extract_files(resp.content, ensure_main=False)
         if fixed:
             merged = dict(files)
             merged.update(fixed)
@@ -1183,7 +1183,7 @@ class CodeAgent:
         )
         resp = self._chat(sys_prompt, prompt, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = self._extract_files(resp.content, ensure_main=False)
         if not fixed:
             # Try extracting as single file
             code_match = re.search(
@@ -1382,7 +1382,7 @@ class CodeAgent:
             sys_prompt = self._pm.system("code_generation")
             fix_resp = self._chat(sys_prompt, fix_prompt, max_tokens=16384)
 
-            fixed = self._extract_files(fix_resp.content)
+            fixed = self._extract_files(fix_resp.content, ensure_main=False)
             if fixed:
                 files = dict(files)
                 files.update(fixed)
@@ -1449,12 +1449,19 @@ class CodeAgent:
 
         return result
 
-    def _extract_files(self, content: str) -> dict[str, str]:
-        """Extract multi-file code blocks from LLM output."""
+    def _extract_files(
+        self, content: str, *, ensure_main: bool = True,
+    ) -> dict[str, str]:
+        """Extract multi-file code blocks from LLM output.
+
+        Pass ``ensure_main=False`` when merging a partial fix into existing
+        files, so a reply holding only e.g. ``config.py`` isn't renamed to
+        ``main.py``.
+        """
         # Local import to avoid circular dependency with executor.py
         from researchclaw.pipeline.executor import _extract_multi_file_blocks
 
-        return _extract_multi_file_blocks(content)
+        return _extract_multi_file_blocks(content, ensure_main=ensure_main)
 
     @staticmethod
     def _format_files(files: dict[str, str]) -> str:
