@@ -1171,6 +1171,22 @@ class TestGraphvizDiagramAgent:
         assert (tmp_path / "fig_method.pdf").read_bytes()[:4] == b"%PDF"
         assert result.data["generated"][0]["pdf_path"] == str(tmp_path / "fig_method.pdf")
 
+    @pytest.mark.skipif(
+        __import__("shutil").which("dot") is None, reason="Graphviz not installed",
+    )
+    def test_real_dot_render_relative_output_dir(self, tmp_path, monkeypatch):
+        from researchclaw.agents.figure_agent.diagram import GraphvizDiagramAgent
+        monkeypatch.chdir(tmp_path)
+        agent = GraphvizDiagramAgent(_ScriptedLLM(_DOT_REPLY), dpi=72, vector_pdf=True)
+        result = agent.execute({
+            "image_figures": [dict(_IMAGE_FIGURE)],
+            "output_dir": "run/stage-14/charts",
+        })
+        assert result.success is True
+        charts = tmp_path / "run/stage-14/charts"
+        assert (charts / "fig_method.png").read_bytes()[:4] == b"\x89PNG"
+        assert (charts / "fig_method.pdf").read_bytes()[:4] == b"%PDF"
+
 
 class TestVectorPdf:
     def test_preamble_saves_pdf_next_to_png(self, tmp_path):

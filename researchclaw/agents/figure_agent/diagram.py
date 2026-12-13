@@ -211,6 +211,8 @@ class GraphvizDiagramAgent(BaseAgent):
 
     def _render(self, dot_src: str, out_path: Path, fmt: str = "png") -> str:
         """Render DOT to *fmt*; return '' on success or an error message."""
+        # dot runs in a temp cwd, so a relative path would resolve against it.
+        out_path = out_path.resolve()
         args = [self._dot, f"-T{fmt}", "-o", str(out_path)]
         if fmt == "png":
             args.insert(2, f"-Gdpi={self._dpi}")
