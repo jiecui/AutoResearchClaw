@@ -197,7 +197,11 @@ class PromptManager:
             if not text:
                 continue
             candidate = Path(text).expanduser()
-            if candidate.exists() and candidate.is_file():
+            try:
+                is_file = candidate.is_file()
+            except OSError:  # inline text too long to be a file name
+                is_file = False
+            if is_file:
                 try:
                     text = candidate.read_text(encoding="utf-8").strip()
                 except OSError as exc:

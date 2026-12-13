@@ -278,6 +278,13 @@ class TestPromptManagerOverrides:
 # ---------------------------------------------------------------------------
 
 
+class TestExtraPrompts:
+    def test_long_inline_extra_prompt_is_used_as_text(self) -> None:
+        text = "Report only numbers from the experiment results. " * 10  # > NAME_MAX
+        pm = PromptManager(extra_prompts={"topic_init": text})
+        assert pm.extra_prompts()["topic_init"] == text.strip()
+
+
 class TestExportYaml:
     def test_export_roundtrip(self, tmp_path: Path) -> None:
         pm1 = PromptManager()
