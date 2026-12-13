@@ -1,7 +1,7 @@
 """Unified literature search with deduplication.
 
-Combines results from OpenAlex, Semantic Scholar, and arXiv,
-deduplicates by DOI → arXiv ID → fuzzy title match, and returns
+Combines results from OpenAlex, Semantic Scholar, arXiv and (opt-in)
+Consensus, deduplicates by DOI → arXiv ID → fuzzy title match, and returns
 a merged list sorted by citation count (descending).
 
 Source priority: OpenAlex (most generous limits) → Semantic Scholar → arXiv.
@@ -15,16 +15,21 @@ Public API
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 import importlib
+import json
 import logging
 import re
 import time
 import urllib.error
-from typing import cast
+from typing import Any, cast
 
 from researchclaw.literature.arxiv_client import search_arxiv
+from researchclaw.literature.consensus_client import (
+    consensus_available,
+    search_consensus,
+)
 from researchclaw.literature.models import Author, Paper
 from researchclaw.literature.openalex_client import search_openalex
 from researchclaw.literature.semantic_scholar import search_semantic_scholar
@@ -32,8 +37,31 @@ from researchclaw.literature.semantic_scholar import search_semantic_scholar
 logger = logging.getLogger(__name__)
 
 # OpenAlex first (10K/day), then S2 (1K/5min), then arXiv (1/3s) — least
-# pressure on the most restrictive API.
+# pressure on the most restrictive API. Consensus is opt-in (paid quota).
 _DEFAULT_SOURCES = ("openalex", "semantic_scholar", "arxiv")
+
+
+@dataclass
+class ConsensusBudget:
+    """Caps real Consensus API requests per run (cache hits are free)."""
+
+    remaining: int
+    used: int = 0
+    _exhausted_logged: bool = False
+
+    def try_consume(self) -> bool:
+        if self.remaining <= 0:
+            if not self._exhausted_logged:
+                logger.info(
+                    "[consensus] Request budget used up (%d requests) — "
+                    "remaining queries use the other sources only",
+                    self.used,
+                )
+                self._exhausted_logged = True
+            return False
+        self.remaining -= 1
+        self.used += 1
+        return True
 
 
 CacheGet = Callable[[str, str, int], list[dict[str, object]] | None]
@@ -94,6 +122,7 @@ def _dicts_to_papers(dicts: list[dict[str, object]]) -> list[Paper]:
                     arxiv_id=str(d.get("arxiv_id", "")),
                     url=str(d.get("url", "")),
                     source=str(d.get("source", "")),
+                    evidence=str(d.get("evidence", "") or ""),
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -111,6 +140,11 @@ def search_papers(
     s2_api_key: str = "",
     openalex_email: str = "",
     openalex_api_key: str = "",
+    consensus_api_key: str = "",
+    consensus_limit: int = 20,
+    consensus_year_min: int = 0,
+    consensus_filters: Mapping[str, Any] | None = None,
+    consensus_budget: ConsensusBudget | None = None,
 ) -> list[Paper]:
     """Search multiple academic sources and return deduplicated results.
 
@@ -121,7 +155,7 @@ def search_papers(
     limit:
         Maximum results *per source*.
     sources:
-        Which backends to query.  Default: both S2 and arXiv.
+        Which backends to query.  Default: OpenAlex, S2 and arXiv.
     year_min:
         If >0, pass to backends that support year filtering.
     deduplicate:
@@ -132,6 +166,16 @@ def search_papers(
         Optional OpenAlex mailto value.
     openalex_api_key:
         Optional OpenAlex API key.
+    consensus_api_key:
+        Consensus API key; the ``consensus`` source is skipped without it.
+    consensus_limit:
+        Maximum Consensus results kept per query.
+    consensus_year_min:
+        If >0, overrides *year_min* for Consensus only.
+    consensus_filters:
+        Extra Consensus API filters (see ``consensus_client.SUPPORTED_FILTERS``).
+    consensus_budget:
+        Shared per-run cap on real Consensus requests (None = unlimited).
 
     Returns
     -------
@@ -152,7 +196,42 @@ def search_papers(
             "semantic_scholar" if src_lower in ("semantic_scholar", "s2") else src_lower
         )
         try:
-            if src_lower == "openalex":
+            if src_lower == "consensus":
+                c_year = consensus_year_min if consensus_year_min > 0 else year_min
+                # Filters and year are part of the cache key so changing them
+                # in the config never returns stale results.
+                c_key = _consensus_cache_query(query, c_year, consensus_filters)
+                cached = cache_get(c_key, "consensus", consensus_limit)
+                if cached is not None:
+                    papers = _dicts_to_papers(cached)
+                    cache_hits += len(papers)
+                elif not consensus_available(consensus_api_key) or (
+                    consensus_budget is not None
+                    and not consensus_budget.try_consume()
+                ):
+                    papers = []
+                else:
+                    papers = search_consensus(
+                        query,
+                        api_key=consensus_api_key,
+                        limit=consensus_limit,
+                        year_min=c_year,
+                        filters=consensus_filters,
+                    )
+                    # Empty results are not cached: they usually mean a failed
+                    # request, and retrying later should cost a fresh call.
+                    if papers:
+                        cache_put(
+                            c_key, "consensus", consensus_limit,
+                            _papers_to_dicts(papers),
+                        )
+                    logger.info(
+                        "Consensus returned %d papers for %r", len(papers), query
+                    )
+                all_papers.extend(papers)
+                source_stats["consensus"] = len(papers)
+
+            elif src_lower == "openalex":
                 openalex_kwargs: dict[str, object] = {
                     "limit": limit,
                     "year_min": year_min,
@@ -243,6 +322,19 @@ def search_papers(
     return all_papers
 
 
+def _consensus_cache_query(
+    query: str, year_min: int, filters: Mapping[str, Any] | None
+) -> str:
+    """Cache key text for a Consensus query, including year and filters."""
+    norm_filters = {
+        k: sorted(str(x) for x in v) if isinstance(v, (list, tuple, set, frozenset)) else v
+        for k, v in (filters or {}).items()
+    }
+    return f"{query}||year_min={year_min}||" + json.dumps(
+        norm_filters, sort_keys=True, default=str
+    )
+
+
 def search_papers_multi_query(
     queries: list[str],
     *,
@@ -253,12 +345,20 @@ def search_papers_multi_query(
     openalex_email: str = "",
     openalex_api_key: str = "",
     inter_query_delay: float = 1.5,
+    consensus_api_key: str = "",
+    consensus_max_queries: int = 10,
+    consensus_limit: int = 20,
+    consensus_year_min: int = 0,
+    consensus_filters: Mapping[str, Any] | None = None,
 ) -> list[Paper]:
     """Run multiple queries and return deduplicated union.
 
-    Adds a delay between queries to respect rate limits.
+    Adds a delay between queries to respect rate limits. Consensus gets at
+    most *consensus_max_queries* real API requests across all queries
+    (earliest queries first); cached Consensus results do not count.
     """
     all_papers: list[Paper] = []
+    consensus_budget = ConsensusBudget(remaining=max(0, consensus_max_queries))
 
     for i, q in enumerate(queries):
         if i > 0:
@@ -272,9 +372,19 @@ def search_papers_multi_query(
             openalex_email=openalex_email,
             openalex_api_key=openalex_api_key,
             deduplicate=False,  # we dedup globally below
+            consensus_api_key=consensus_api_key,
+            consensus_limit=consensus_limit,
+            consensus_year_min=consensus_year_min,
+            consensus_filters=consensus_filters,
+            consensus_budget=consensus_budget,
         )
         all_papers.extend(results)
         logger.info("Query %d/%d %r → %d papers", i + 1, len(queries), q, len(results))
+
+    if consensus_budget.used:
+        logger.info(
+            "[consensus] %d API request(s) used this run", consensus_budget.used
+        )
 
     deduped = _deduplicate(all_papers)
     deduped.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
@@ -316,6 +426,8 @@ def _deduplicate(papers: list[Paper]) -> list[Paper]:
 
     def _replace_at(old: Paper, new: Paper, idx: int) -> None:
         """Replace paper at *idx* and clean up stale index entries."""
+        if old.evidence and not new.evidence:
+            new = replace(new, evidence=old.evidence)
         # Remove old identifiers that the new paper does NOT share
         if old.doi:
             old_doi = old.doi.lower().strip()
@@ -334,6 +446,14 @@ def _deduplicate(papers: list[Paper]) -> list[Paper]:
         result[idx] = new
         _update_indices(new, idx)
 
+    def _merge_duplicate(paper: Paper, idx: int) -> None:
+        """Keep the higher-cited entry, without losing evidence metadata."""
+        kept = result[idx]
+        if paper.citation_count > kept.citation_count:
+            _replace_at(kept, paper, idx)
+        elif paper.evidence and not kept.evidence:
+            result[idx] = replace(kept, evidence=paper.evidence)
+
     for paper in papers:
         is_dup = False
 
@@ -341,27 +461,21 @@ def _deduplicate(papers: list[Paper]) -> list[Paper]:
         if paper.doi:
             doi_key = paper.doi.lower().strip()
             if doi_key in seen_doi:
-                idx = seen_doi[doi_key]
-                if paper.citation_count > result[idx].citation_count:
-                    _replace_at(result[idx], paper, idx)
+                _merge_duplicate(paper, seen_doi[doi_key])
                 is_dup = True
 
         # Check arXiv ID
         if not is_dup and paper.arxiv_id:
             ax_key = paper.arxiv_id.strip()
             if ax_key in seen_arxiv:
-                idx = seen_arxiv[ax_key]
-                if paper.citation_count > result[idx].citation_count:
-                    _replace_at(result[idx], paper, idx)
+                _merge_duplicate(paper, seen_arxiv[ax_key])
                 is_dup = True
 
         # Check fuzzy title
         if not is_dup:
             norm = _normalise_title(paper.title)
             if norm and norm in seen_title:
-                idx = seen_title[norm]
-                if paper.citation_count > result[idx].citation_count:
-                    _replace_at(result[idx], paper, idx)
+                _merge_duplicate(paper, seen_title[norm])
                 is_dup = True
 
         if is_dup:

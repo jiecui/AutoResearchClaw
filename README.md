@@ -316,7 +316,7 @@ Phase D: Experiment Design         Phase H: Finalization
 |-------|-------------|
 | **A: Scoping** | LLM decomposes the topic into a structured problem tree with research questions |
 | **A+: Hardware** | Auto-detects GPU (NVIDIA CUDA / Apple MPS / CPU-only), warns if local hardware is limited, adapts code generation accordingly |
-| **B: Literature** | Multi-source search (OpenAlex → Semantic Scholar → arXiv) for real papers, screens by relevance, extracts knowledge cards |
+| **B: Literature** | Multi-source search (OpenAlex → Semantic Scholar → arXiv, plus opt-in Consensus) for real papers, screens by relevance, extracts knowledge cards |
 | **C: Synthesis** | Clusters findings, identifies research gaps, generates testable hypotheses via multi-agent debate |
 | **D: Design** | Designs experiment plan, generates hardware-aware runnable Python (GPU tier → package selection), estimates resource needs |
 | **E: Execution** | Runs experiments in sandbox, detects NaN/Inf and runtime bugs, self-heals code via targeted LLM repair |
@@ -622,6 +622,17 @@ literature_search:
   openalex_api_key: ""              # Optional; env var is preferred
   s2_api_key_env: "S2_API_KEY"
   s2_api_key: ""                    # Optional; falls back to llm.s2_api_key
+  # Consensus (consensus.app) — opt-in: add "consensus" to sources and export
+  # CONSENSUS_API_KEY. Results carry study type, sample size, journal quartile
+  # and a takeaway into screening. Each request uses one call of your plan.
+  consensus_api_key_env: "CONSENSUS_API_KEY"
+  consensus_max_queries: 10         # Real API requests per run; cache hits are free (30-day cache)
+  consensus_max_results: 20         # Papers kept per request (Free plan max: 20)
+  consensus_year_min: 0             # 0 = use the search plan's year_min
+  consensus_domain: ""              # e.g. "med", "bio", "cs", "psych"
+  consensus_study_types: []         # e.g. ["rct", "meta-analysis", "systematic review"]
+  consensus_exclude_preprints: false
+  consensus_human: false
 
 # === Experiment ===
 experiment:

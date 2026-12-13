@@ -242,6 +242,29 @@ class LiteratureSearchConfig:
     openalex_api_key_env: str = "OPENALEX_API_KEY"
     s2_api_key: str = ""
     s2_api_key_env: str = "S2_API_KEY"
+    # Consensus (consensus.app) — opt-in: add "consensus" to ``sources``.
+    consensus_api_key: str = ""
+    consensus_api_key_env: str = "CONSENSUS_API_KEY"
+    consensus_max_queries: int = 10  # real API requests per run (Free: 30/month)
+    consensus_max_results: int = 20  # papers kept per request (Free max: 20)
+    consensus_year_min: int = 0  # 0 = use the search plan's year_min
+    consensus_domain: str = ""  # e.g. "med", "bio", "cs", "psych"
+    consensus_study_types: tuple[str, ...] = ()  # e.g. ("rct", "meta-analysis")
+    consensus_exclude_preprints: bool = False
+    consensus_human: bool = False
+
+    def consensus_filters(self) -> dict[str, object]:
+        """Consensus API filters from the config (empty values omitted)."""
+        filters: dict[str, object] = {}
+        if self.consensus_domain:
+            filters["domain"] = self.consensus_domain
+        if self.consensus_study_types:
+            filters["study_types"] = list(self.consensus_study_types)
+        if self.consensus_exclude_preprints:
+            filters["exclude_preprints"] = True
+        if self.consensus_human:
+            filters["human"] = True
+        return filters
 
 
 @dataclass(frozen=True)
@@ -1279,7 +1302,47 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
         s2_api_key_env=str(
             data.get("s2_api_key_env", LiteratureSearchConfig.s2_api_key_env)
         ),
+        consensus_api_key=str(data.get("consensus_api_key", "") or ""),
+        consensus_api_key_env=str(
+            data.get(
+                "consensus_api_key_env",
+                LiteratureSearchConfig.consensus_api_key_env,
+            )
+        ),
+        consensus_max_queries=max(
+            0,
+            _safe_int(
+                data.get("consensus_max_queries"),
+                LiteratureSearchConfig.consensus_max_queries,
+            ),
+        ),
+        consensus_max_results=max(
+            1,
+            _safe_int(
+                data.get("consensus_max_results"),
+                LiteratureSearchConfig.consensus_max_results,
+            ),
+        ),
+        consensus_year_min=max(
+            0, _safe_int(data.get("consensus_year_min"), 0)
+        ),
+        consensus_domain=str(data.get("consensus_domain", "") or "").strip(),
+        consensus_study_types=_parse_str_tuple(data.get("consensus_study_types")),
+        consensus_exclude_preprints=bool(
+            data.get("consensus_exclude_preprints", False)
+        ),
+        consensus_human=bool(data.get("consensus_human", False)),
     )
+
+
+def _parse_str_tuple(raw: Any) -> tuple[str, ...]:
+    """Accept a list or a comma-separated string; drop blanks."""
+    if not raw:
+        return ()
+    items = raw.split(",") if isinstance(raw, str) else raw
+    if not isinstance(items, (list, tuple)):
+        return ()
+    return tuple(str(item).strip() for item in items if str(item).strip())
 
 
 def _parse_agentic_config(data: dict[str, Any]) -> AgenticConfig:

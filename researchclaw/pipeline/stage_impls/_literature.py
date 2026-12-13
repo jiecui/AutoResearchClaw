@@ -420,6 +420,10 @@ def _execute_literature_collect(
             literature_config.openalex_api_key
             or os.environ.get(literature_config.openalex_api_key_env, "")
         )
+        consensus_api_key = (
+            literature_config.consensus_api_key
+            or os.environ.get(literature_config.consensus_api_key_env, "")
+        )
         logger.info(
             "[literature] Searching %d queries (expanded from %d) "
             "across %s",
@@ -436,6 +440,11 @@ def _execute_literature_collect(
             openalex_email=literature_config.openalex_email,
             openalex_api_key=openalex_api_key,
             inter_query_delay=literature_config.inter_query_delay_sec,
+            consensus_api_key=consensus_api_key,
+            consensus_max_queries=literature_config.consensus_max_queries,
+            consensus_limit=literature_config.consensus_max_results,
+            consensus_year_min=literature_config.consensus_year_min,
+            consensus_filters=literature_config.consensus_filters(),
         )
         if papers:
             real_search_succeeded = True

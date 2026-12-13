@@ -954,3 +954,278 @@ class TestS2RetrySleepBudget:
         assert delays, "expected backoff sleeps between attempts"
         assert delays == sorted(delays), "backoff should be non-decreasing"
         assert all(d > 0 for d in delays)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Consensus (consensus.app)
+# ──────────────────────────────────────────────────────────────────────
+
+SAMPLE_CONSENSUS_RESPONSE = {
+    "results": [
+        {
+            "title": "Seizure forecasting from long-term EEG: a prospective study",
+            "authors": ["Cook, M.J.", "Freestone, D.R."],
+            "publish_year": 2013,
+            "doi": "https://doi.org/10.1016/S1474-4422(13)70075-9",
+            "journal_name": "The Lancet Neurology",
+            "citation_count": 900,
+            "study_type": "non-rct observational study",
+            "sample_size": 15,
+            "sjr_best_quartile": 1,
+            "takeaway": "Implanted seizure advisory system predicted seizures.",
+            "abstract": "An implanted device recorded intracranial EEG...",
+            "url": "https://consensus.app/papers/abc",
+        },
+        {
+            # Free-plan style result: no DOI, study type or takeaway.
+            "title": "Critical slowing down as a seizure precursor",
+            "authors": ["Maturana, M.I."],
+            "publish_year": 2020,
+            "citation_count": 120,
+        },
+    ],
+    "page": 0,
+    "is_end": True,
+    "next_page": None,
+}
+
+
+class TestConsensus:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from researchclaw.literature import consensus_client
+
+        consensus_client._reset_circuit_breaker()
+        monkeypatch.setattr(consensus_client.time, "sleep", lambda _: None)
+        monkeypatch.setattr("researchclaw.literature.search.time.sleep", lambda _: None)
+        yield
+        consensus_client._reset_circuit_breaker()
+
+    @staticmethod
+    def _mock_urlopen(
+        monkeypatch: pytest.MonkeyPatch,
+        responses: list[Any],
+        calls: list[Any],
+    ) -> None:
+        """Each item is a dict (JSON body) or an exception to raise."""
+
+        def fake_urlopen(req: Any, *args: Any, **kwargs: Any) -> MagicMock:
+            calls.append(req)
+            item = responses[min(len(calls) - 1, len(responses) - 1)]
+            if isinstance(item, Exception):
+                raise item
+            resp = MagicMock()
+            resp.read.return_value = json.dumps(item).encode("utf-8")
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr(
+            "researchclaw.literature.consensus_client.urllib.request.urlopen",
+            fake_urlopen,
+        )
+
+    @staticmethod
+    def _memory_cache(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str, int], Any]:
+        store: dict[tuple[str, str, int], Any] = {}
+
+        def get(q: str, s: str, n: int) -> Any:
+            return store.get((q, s, n))
+
+        def put(q: str, s: str, n: int, papers: Any) -> None:
+            store[(q, s, n)] = papers
+
+        monkeypatch.setattr(
+            "researchclaw.literature.search._cache_api", lambda: (get, put)
+        )
+        return store
+
+    @staticmethod
+    def _http_error(code: int) -> Exception:
+        import urllib.error
+
+        return urllib.error.HTTPError("https://api.consensus.app", code, "err", Message(), None)
+
+    def test_parse_results_and_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import urllib.parse
+
+        from researchclaw.literature.consensus_client import search_consensus
+
+        calls: list[Any] = []
+        self._mock_urlopen(monkeypatch, [SAMPLE_CONSENSUS_RESPONSE], calls)
+
+        papers = search_consensus(
+            "seizure forecasting",
+            api_key="cs-key",
+            year_min=1990,
+            filters={
+                "domain": "med",
+                "study_types": ["rct", "meta-analysis"],
+                "exclude_preprints": True,
+                "human": False,
+                "bogus": "x",
+            },
+        )
+
+        req = calls[0]
+        assert req.get_header("X-api-key") == "cs-key"
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+        assert params["query"] == ["seizure forecasting"]
+        assert params["year_min"] == ["1990"]
+        assert params["domain"] == ["med"]
+        assert params["study_types"] == ["rct", "meta-analysis"]
+        assert params["exclude_preprints"] == ["true"]
+        assert "human" not in params and "bogus" not in params
+
+        assert len(papers) == 2
+        p = papers[0]
+        assert p.source == "consensus"
+        assert p.doi == "10.1016/S1474-4422(13)70075-9"
+        assert p.year == 2013 and p.venue == "The Lancet Neurology"
+        assert p.authors[0].name == "M.J. Cook"
+        assert p.cite_key.startswith("cook2013")
+        assert "study type: non-rct observational study" in p.evidence
+        assert "N=15" in p.evidence and "journal SJR Q1" in p.evidence
+        assert "takeaway: Implanted seizure advisory" in p.evidence
+        assert p.to_dict()["evidence"] == p.evidence
+
+        sparse = papers[1]
+        assert sparse.doi == "" and sparse.evidence == ""
+        assert "evidence" not in sparse.to_dict()
+        assert sparse.paper_id.startswith("consensus-")
+
+    def test_missing_key_skips_without_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from researchclaw.literature.consensus_client import search_consensus
+
+        calls: list[Any] = []
+        self._mock_urlopen(monkeypatch, [SAMPLE_CONSENSUS_RESPONSE], calls)
+        assert search_consensus("q", api_key="") == []
+        assert calls == []
+
+    @pytest.mark.parametrize("code", [401, 402])
+    def test_auth_or_quota_error_disables_consensus(
+        self, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        from researchclaw.literature.consensus_client import (
+            consensus_available,
+            search_consensus,
+        )
+
+        calls: list[Any] = []
+        self._mock_urlopen(monkeypatch, [self._http_error(code)], calls)
+        assert search_consensus("q1", api_key="k") == []
+        assert search_consensus("q2", api_key="k") == []
+        assert len(calls) == 1  # breaker open: no second request
+        assert consensus_available("k") is False
+
+    def test_transient_error_is_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from researchclaw.literature.consensus_client import search_consensus
+
+        calls: list[Any] = []
+        self._mock_urlopen(
+            monkeypatch, [self._http_error(503), SAMPLE_CONSENSUS_RESPONSE], calls
+        )
+        assert len(search_consensus("q", api_key="k")) == 2
+        assert len(calls) == 2
+
+    def test_budget_caps_requests_other_sources_continue(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._memory_cache(monkeypatch)
+        calls: list[Any] = []
+        self._mock_urlopen(monkeypatch, [SAMPLE_CONSENSUS_RESPONSE], calls)
+        oa_queries: list[str] = []
+
+        def fake_openalex(query: str, **kw: Any) -> list[Paper]:
+            oa_queries.append(query)
+            return []
+
+        monkeypatch.setattr("researchclaw.literature.search.search_openalex", fake_openalex)
+
+        search_papers_multi_query(
+            ["q1", "q2", "q3", "q4"],
+            sources=("consensus", "openalex"),
+            consensus_api_key="k",
+            consensus_max_queries=2,
+        )
+        consensus_queries = [
+            _query_params(c.full_url)["query"][0] for c in calls
+        ]
+        assert consensus_queries == ["q1", "q2"]
+        assert oa_queries == ["q1", "q2", "q3", "q4"]
+
+    def test_cache_hit_skips_api_and_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from researchclaw.literature.search import ConsensusBudget
+
+        store = self._memory_cache(monkeypatch)
+        calls: list[Any] = []
+        self._mock_urlopen(monkeypatch, [SAMPLE_CONSENSUS_RESPONSE], calls)
+
+        kwargs: dict[str, Any] = {
+            "sources": ("consensus",),
+            "consensus_api_key": "k",
+            "consensus_filters": {"domain": "med"},
+        }
+        first = search_papers("q", **kwargs)
+        budget = ConsensusBudget(remaining=1)
+        second = search_papers("q", consensus_budget=budget, **kwargs)
+
+        assert len(calls) == 1
+        assert budget.used == 0
+        assert [p.evidence for p in second] == [p.evidence for p in first]
+        assert first[0].evidence  # evidence survives the cache round-trip
+
+        # Changing filters must not reuse the cached entry.
+        search_papers("q", **{**kwargs, "consensus_filters": {"domain": "cs"}})
+        assert len(calls) == 2
+        assert len(store) == 2
+
+    def test_dedup_keeps_consensus_evidence(self) -> None:
+        consensus = _make_paper(
+            paper_id="consensus-1", source="consensus", citation_count=10,
+            arxiv_id="", evidence="study type: rct",
+        )
+        openalex = _make_paper(
+            paper_id="oalex-1", source="openalex", citation_count=50, arxiv_id="",
+        )
+        # Consensus first, then replaced by the higher-cited OpenAlex entry.
+        kept = _deduplicate([consensus, openalex])
+        assert len(kept) == 1
+        assert kept[0].source == "openalex" and kept[0].evidence == "study type: rct"
+        # OpenAlex first; the lower-cited Consensus duplicate is dropped.
+        kept = _deduplicate([openalex, consensus])
+        assert kept[0].source == "openalex" and kept[0].evidence == "study type: rct"
+
+    def test_config_parsing(self) -> None:
+        from researchclaw.config import (
+            LiteratureSearchConfig,
+            _parse_literature_search_config,
+        )
+
+        cfg = _parse_literature_search_config(
+            {
+                "sources": ["consensus", "openalex"],
+                "consensus_max_queries": 5,
+                "consensus_year_min": 1990,
+                "consensus_domain": "med",
+                "consensus_study_types": "rct, meta-analysis",
+                "consensus_exclude_preprints": True,
+            }
+        )
+        assert cfg.sources == ("consensus", "openalex")
+        assert cfg.consensus_max_queries == 5
+        assert cfg.consensus_max_results == 20
+        assert cfg.consensus_year_min == 1990
+        assert cfg.consensus_filters() == {
+            "domain": "med",
+            "study_types": ["rct", "meta-analysis"],
+            "exclude_preprints": True,
+        }
+        assert "consensus" not in LiteratureSearchConfig().sources
+        assert LiteratureSearchConfig().consensus_filters() == {}
+
+
+def _query_params(url: str) -> dict[str, list[str]]:
+    import urllib.parse
+
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)

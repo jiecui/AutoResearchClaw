@@ -47,7 +47,10 @@ class Paper:
     doi: str = ""
     arxiv_id: str = ""
     url: str = ""
-    source: str = ""  # "semantic_scholar" | "arxiv"
+    source: str = ""  # "openalex" | "semantic_scholar" | "arxiv" | "consensus"
+    # Study-design summary from sources that provide it (currently Consensus),
+    # e.g. "study type: rct; N=120; journal SJR Q1; takeaway: ...".
+    evidence: str = ""
     _bibtex_override: str = field(default="", repr=False)
 
     # ------------------------------------------------------------------
@@ -157,7 +160,7 @@ class Paper:
 
     def to_dict(self) -> dict[str, object]:
         """Serialise to a plain dict for JSON/JSONL output."""
-        return {
+        data: dict[str, object] = {
             "paper_id": self.paper_id,
             "title": self.title,
             "authors": [
@@ -173,6 +176,9 @@ class Paper:
             "source": self.source,
             "cite_key": self.cite_key,
         }
+        if self.evidence:
+            data["evidence"] = self.evidence
+        return data
 
 
 # Common English stopwords to skip when picking a keyword for cite_key
