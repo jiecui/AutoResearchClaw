@@ -900,6 +900,8 @@ def _execute_iterative_refine(
     # --- Detect if prior experiment timed out ---
     prior_timed_out = False
     prior_time_budget = config.experiment.time_budget_sec
+    # Metric keys parsed from the last run when it finished but lacked metric_key
+    missing_metric_keys: list[str] | None = None
     if runs_dir_path is not None:
         for run_file in sorted(runs_dir_path.glob("*.json"))[:5]:
             try:
@@ -1115,6 +1117,20 @@ def _execute_iterative_refine(
 
         # --- Timeout-aware prompt injection ---
         user_prompt = ip.user + _saturation_hint
+        if missing_metric_keys is not None:
+            _found = ", ".join(missing_metric_keys[:15]) or "none"
+            user_prompt += (
+                f"\n\nCRITICAL: The last run FINISHED but never reported "
+                f"`{metric_key}`, so it produced no usable result. Parsed "
+                f"metrics: {_found}. Keep the experiment design and add, after "
+                f"the final results are computed, exactly one line "
+                f"`print(f\"{metric_key}: {{value}}\")` where value is the "
+                f"plan's headline metric computed by the code (never a "
+                f"constant). Label per-condition results as "
+                f"`condition=<name> <metric>: <value>`. The sandbox time budget "
+                f"is {config.experiment.time_budget_sec}s; update any hard-coded "
+                f"internal time budget to match.\n"
+            )
         if prior_timed_out and baseline_metric is None:
             timeout_refine_attempts += 1
             timeout_hint = (
@@ -1378,6 +1394,15 @@ def _execute_iterative_refine(
                     }
                     iter_record["metric"] = metric_val
                     iter_record["runtime_repaired"] = True
+
+            _last_run = iter_record.get("sandbox_after_fix") or iter_record.get("sandbox") or {}
+            missing_metric_keys = (
+                list(_last_run.get("metrics") or {})
+                if metric_val is None
+                and _last_run.get("returncode") == 0
+                and not _last_run.get("timed_out")
+                else None
+            )
 
             if metric_val is not None:
                 consecutive_no_metrics = 0

@@ -2701,6 +2701,47 @@ class TestTimeoutAwareRefine:
         assert "TIMED OUT" in user_msg
         assert "120" in user_msg
 
+    def test_finished_run_without_metric_key_gets_explicit_hint(
+        self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle
+    ) -> None:
+        import sys
+
+        self._prepare_timed_out_run(run_dir)
+        stage_dir = run_dir / "stage-13"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        cfg = RCConfig.from_dict({
+            "project": {"name": "rc-test", "mode": "docs-first"},
+            "research": {"topic": "test topic", "domains": ["ml"]},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "local"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:1234/v1",
+                "api_key_env": "RC_TEST_KEY",
+                "api_key": "inline-test-key",
+                "primary_model": "fake-model",
+            },
+            "experiment": {
+                "mode": "sandbox",
+                "time_budget_sec": 120,
+                "max_iterations": 2,
+                "metric_key": "best_loss",
+                "metric_direction": "minimize",
+                "sandbox": {"python_path": sys.executable},
+            },
+        }, project_root=tmp_path, check_paths=False)
+        # Runs fine but reports another metric name, never best_loss
+        llm = FakeLLMClient("```python\nprint('final_auroc: 0.61')\n```")
+
+        rc_executor._execute_iterative_refine(stage_dir, run_dir, cfg, adapters, llm=llm)
+
+        prompts = [c[-1]["content"] for c in llm.calls if c]
+        assert len(prompts) >= 2
+        assert "never reported `best_loss`" not in prompts[0]
+        assert "never reported `best_loss`" in prompts[1]
+        assert "final_auroc" in prompts[1]
+
 
 # ── R4-2: Data Integrity Enforcement Tests ───────────────────────────
 

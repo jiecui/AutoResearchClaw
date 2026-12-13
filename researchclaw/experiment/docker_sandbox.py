@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -32,6 +33,34 @@ from researchclaw.experiment.sandbox import (
 )
 
 logger = logging.getLogger(__name__)
+
+# results.json sections that hold settings, not results.
+_NON_METRIC_SECTIONS = ("hyperparam", "config", "param", "setting", "meta")
+
+
+def _flatten_numeric(data: dict, prefix: str = "") -> dict[str, float]:
+    """Flatten numeric leaves of results.json into ``a/b/c`` metric keys.
+
+    Top-level ``metrics``/``results`` wrappers are dropped from the key, so
+    ``{"metrics": {"lr": {"auroc": 0.6}}}`` gives ``{"lr/auroc": 0.6}``.
+    Settings sections (hyperparameters, config, ...) are skipped.
+    """
+    out: dict[str, float] = {}
+    for key, value in data.items():
+        key = str(key)
+        if any(word in key.lower() for word in _NON_METRIC_SECTIONS):
+            continue
+        if not prefix and key.lower() in ("metrics", "results") and isinstance(value, dict):
+            name = ""
+        else:
+            name = f"{prefix}/{key}" if prefix else key
+        if isinstance(value, dict):
+            out.update(_flatten_numeric(value, name))
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            if name and math.isfinite(float(value)):
+                out[name] = float(value)
+    return out
+
 
 _CONTAINER_COUNTER = 0
 _counter_lock = threading.Lock()
@@ -343,12 +372,8 @@ class DockerSandbox:
                     results_json_path.read_text(encoding="utf-8")
                 )
                 if isinstance(structured, dict):
-                    for k, v in structured.items():
-                        if k not in metrics:
-                            try:
-                                metrics[k] = float(v)
-                            except (TypeError, ValueError):
-                                pass
+                    for k, v in _flatten_numeric(structured).items():
+                        metrics.setdefault(k, v)
             except (json.JSONDecodeError, OSError):
                 pass
 

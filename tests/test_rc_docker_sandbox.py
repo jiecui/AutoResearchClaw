@@ -499,3 +499,26 @@ def test_keep_containers_skips_removal(
     sandbox.run("print('ok')", timeout_sec=60)
 
     mock_remove.assert_not_called()
+
+
+def test_results_json_nested_metrics_are_flattened() -> None:
+    from researchclaw.experiment.docker_sandbox import _flatten_numeric
+
+    flat = _flatten_numeric({
+        "primary_metric": 0.59,
+        "hyperparameters": {"rf_n_estimators": 500},
+        "metrics": {
+            "spectral_rf_lopo": {
+                "mean_auroc": 0.592,
+                "per_patient_auroc": {"chb01": 0.595},
+                "converged": True,
+            },
+        },
+        "notes": "text",
+    })
+
+    assert flat == {
+        "primary_metric": 0.59,
+        "spectral_rf_lopo/mean_auroc": 0.592,
+        "spectral_rf_lopo/per_patient_auroc/chb01": 0.595,
+    }
