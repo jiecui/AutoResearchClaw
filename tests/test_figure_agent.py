@@ -1246,6 +1246,29 @@ class TestVectorPdf:
         assert "{charts/fig_arch.pdf}" in text
         assert "{charts/fig_concept.png}" in text
 
+    def test_export_copies_all_figure_agent_outputs(self, tmp_path):
+        from researchclaw.pipeline.stage_impls._review_publish import (
+            _copy_figure_agent_charts,
+        )
+
+        src = tmp_path / "run" / "stage-14" / "charts"
+        src.mkdir(parents=True)
+        (src / "fig_bar.png").write_bytes(_PNG_BYTES)
+        (src / "fig_bar.pdf").write_bytes(b"%PDF-1.5")
+        (src / "pipeline_overview_1.png").write_bytes(_PNG_BYTES)
+        (src / "pipeline_overview_1.pdf").write_bytes(b"%PDF-1.5")
+        (src / "comparison_illustration_4.png").write_bytes(_PNG_BYTES)
+        dest = tmp_path / "stage-22" / "charts"
+        dest.mkdir(parents=True)
+
+        copied = _copy_figure_agent_charts(tmp_path / "run", dest)
+
+        assert sorted(p.name for p in copied) == [
+            "comparison_illustration_4.png", "fig_bar.png", "pipeline_overview_1.png",
+        ]
+        assert (dest / "pipeline_overview_1.pdf").is_file()
+        assert not (dest / "comparison_illustration_4.pdf").exists()
+
 
 class TestDiagramRouting:
     def _orchestrator(self, tmp_path, diagram_ok):

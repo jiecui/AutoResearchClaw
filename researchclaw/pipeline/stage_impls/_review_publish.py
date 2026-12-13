@@ -58,6 +58,31 @@ def _get_review_compiled_pdf():
     return _review_compiled_pdf
 
 
+def _copy_figure_agent_charts(run_dir: Path, chart_dir: Path) -> list[Path]:
+    """Copy the newest stage-14 FigureAgent figures into *chart_dir*.
+
+    Copies every PNG (code charts, Graphviz diagrams, image-model figures),
+    plus its vector PDF twin when one exists. Returns the copied PNG paths.
+    """
+    import shutil
+
+    for fa_dir in sorted(run_dir.glob("stage-14*/charts"), reverse=True):
+        pngs = sorted(fa_dir.glob("*.png"))
+        if not pngs:
+            continue
+        copied: list[Path] = []
+        for png in pngs:
+            dest = chart_dir / png.name
+            shutil.copy2(png, dest)
+            copied.append(dest)
+            pdf = png.with_suffix(".pdf")
+            if pdf.is_file():
+                shutil.copy2(pdf, chart_dir / pdf.name)
+        logger.info("Stage 22: Copied %d FigureAgent charts from %s", len(copied), fa_dir)
+        return copied
+    return []
+
+
 # ---------------------------------------------------------------------------
 # _collect_experiment_evidence
 # ---------------------------------------------------------------------------
@@ -2318,25 +2343,7 @@ def _execute_export_publish(
             charts: list[Path] = []
 
             # Copy FigureAgent charts from stage-14 (any version)
-            _fa_charts_found = False
-            for _fa_dir in sorted(run_dir.glob("stage-14*/charts"), reverse=True):
-                _fa_pngs = list(_fa_dir.glob("fig_*.png"))
-                if _fa_pngs:
-                    import shutil
-                    for _fa_png in _fa_pngs:
-                        dest = chart_dir / _fa_png.name
-                        shutil.copy2(_fa_png, dest)
-                        charts.append(dest)
-                        # Vector PDF twin (figure_agent.vector_pdf), if any
-                        _fa_pdf = _fa_png.with_suffix(".pdf")
-                        if _fa_pdf.is_file():
-                            shutil.copy2(_fa_pdf, chart_dir / _fa_pdf.name)
-                    _fa_charts_found = True
-                    logger.info(
-                        "Stage 22: Copied %d FigureAgent charts from %s",
-                        len(_fa_pngs), _fa_dir,
-                    )
-                    break
+            charts.extend(_copy_figure_agent_charts(run_dir, chart_dir))
 
             # Generate structured charts from visualize.py
             from researchclaw.experiment.visualize import generate_all_charts
