@@ -923,6 +923,30 @@ _TABLE_SEP_RE = re.compile(r"^\|[-:| ]+\|$")
 # Markdown image pattern: ![caption](path)
 _IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$")
 
+# Manual figure number at the start of a caption ("Figure 3:", "Fig. 2.",
+# "**Figure C1.**"); LaTeX numbers figures itself, so it must be removed.
+# A separator is required so prose like "Figure 3 shows ..." never matches.
+_FIG_NUM_PREFIX_RE = re.compile(
+    r"^\s*(?P<emph>[*_]{0,2})\s*(?:Figure|Fig\.?)\s*[A-Z]?\d+[a-z]?\s*[*_]{0,2}"
+    r"\s*(?:[.:–—]|\s-\s)\s*[*_]{0,2}\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_figure_number(caption: str) -> str:
+    return _caption_line_text(caption) or caption.strip()
+
+
+def _caption_line_text(line: str) -> str:
+    """Return the caption text if *line* is a "Figure N: ..." caption, else ''."""
+    m = _FIG_NUM_PREFIX_RE.match(line)
+    if not m:
+        return ""
+    text = line[m.end():].strip()
+    if m.group("emph"):
+        text = text.rstrip("*_").strip()
+    return text
+
 # Bullet / numbered list patterns
 _BULLET_RE = re.compile(r"^(\s*)-\s+(.+)")
 _NUMBERED_RE = re.compile(r"^(\s*)\d+\.\s+(.+)")
@@ -1051,8 +1075,19 @@ def _convert_block(text: str) -> str:
         # Markdown image: ![caption](path)
         img_match = _IMAGE_RE.match(line.strip())
         if img_match:
-            output.append(_render_figure(img_match.group(1), img_match.group(2)))
+            caption = img_match.group(1)
             i += 1
+            # A "Figure N: ..." line right after the image is its real caption;
+            # fold it in instead of leaving it as body text with a second number.
+            j = i
+            if j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines):
+                long_caption = _caption_line_text(lines[j])
+                if long_caption:
+                    caption = long_caption
+                    i = j + 1
+            output.append(_render_figure(caption, img_match.group(2)))
             continue
 
         # Regular paragraph line
@@ -1443,6 +1478,7 @@ def _render_figure(caption: str, path: str) -> str:
     fig_num = _next_figure_num()
     # Sanitize path for LaTeX: replace spaces, keep underscores
     path = path.replace(" ", "_")
+    caption = _strip_figure_number(caption)
     cap_tex = _convert_inline(caption) if caption else f"Figure {fig_num}"
     label_key = re.sub(r"[^a-z0-9]+", "_", caption.lower()).strip("_")[:30]
     if not label_key:

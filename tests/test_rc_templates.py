@@ -244,6 +244,29 @@ class TestMergeBracketCites:
         assert "\\cite{x2020a, y2021b} end." in out
 
 
+class TestFigureCaptionNumbering:
+    def test_manual_figure_numbers_are_removed(self) -> None:
+        md = (
+            "# Title\n**Paper**\n\n# Results\n"
+            "![Figure 4: Architecture overview](charts/arch.png)\n\n"
+            "![Short alt](charts/bar.png)\n"
+            "**Figure C1.** Distribution of studies by method.\n\n"
+            "![Radar](charts/radar.png)\n\n"
+            "*Figure 5: Radar chart of readiness.*\n\n"
+            "![Plain](charts/plain.png)\n\n"
+            "Figure 3 shows that deep learning dominates.\n"
+        )
+        tex = markdown_to_latex(md, NEURIPS_2025)
+        assert r"\caption{Architecture overview}" in tex
+        assert r"\caption{Distribution of studies by method.}" in tex
+        assert r"\caption{Radar chart of readiness.}" in tex
+        assert r"\caption{Plain}" in tex
+        assert "Figure 4" not in tex
+        assert "Figure C1" not in tex
+        assert "Figure 5" not in tex
+        assert "Figure 3 shows that deep learning dominates." in tex
+
+
 class TestEmptyHeadingMarker:
     def test_empty_heading_does_not_swallow_next_line(self) -> None:
         md = (

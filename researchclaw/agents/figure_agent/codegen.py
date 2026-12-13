@@ -36,6 +36,7 @@ def _esc(s: str) -> str:
 # script (template or LLM-written) calls savefig. PDF errors never affect the PNG.
 _PDF_EXPORT_PREAMBLE = '''\
 # --- researchclaw: also save a vector PDF next to each PNG ---
+import matplotlib as _rc_mpl
 import matplotlib.figure as _rc_mfig
 _rc_orig_savefig = _rc_mfig.Figure.savefig
 def _rc_savefig(self, fname, *args, **kwargs):
@@ -43,7 +44,9 @@ def _rc_savefig(self, fname, *args, **kwargs):
     if isinstance(fname, str) and fname.lower().endswith(".png"):
         try:
             kwargs.pop("format", None)
-            _rc_orig_savefig(self, fname[:-4] + ".pdf", *args, format="pdf", **kwargs)
+            # TrueType (42) instead of Type 3 fonts: venues such as IEEE/ACM reject Type 3.
+            with _rc_mpl.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42}):
+                _rc_orig_savefig(self, fname[:-4] + ".pdf", *args, format="pdf", **kwargs)
         except Exception as _rc_exc:
             print(f"PDF export skipped: {_rc_exc}")
     return result

@@ -1214,6 +1214,27 @@ class TestVectorPdf:
             assert (tmp_path / f"{name}.png").read_bytes()[:4] == b"\x89PNG"
             assert (tmp_path / f"{name}.pdf").read_bytes()[:4] == b"%PDF"
 
+    def test_preamble_pdf_embeds_truetype_not_type3(self, tmp_path):
+        import subprocess
+        from researchclaw.agents.figure_agent.codegen import add_pdf_export
+
+        script = add_pdf_export(textwrap.dedent(f"""\
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            plt.rcParams["pdf.fonttype"] = 3
+            fig, ax = plt.subplots()
+            ax.set_title("Sensitivity")
+            fig.savefig({str(tmp_path / 'fig_t.png')!r}, dpi=50)
+        """))
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        pdf = (tmp_path / "fig_t.pdf").read_bytes()
+        assert b"/FontFile2" in pdf  # embedded TrueType font program
+        assert b"/Type3" not in pdf
+
     def test_codegen_adds_preamble_only_when_enabled(self):
         from researchclaw.agents.figure_agent.codegen import CodeGenAgent
 

@@ -1685,18 +1685,41 @@ def _execute_export_publish(
             _already_referenced.add(_cf.name)
     chart_files = [cf for cf in chart_files if cf.name not in _already_referenced]
     if chart_files:
+        # Captions recorded by the FigureAgent, keyed by file name
+        _manifest_captions: dict[str, str] = {}
+        for _cdir in _chart_search_dirs:
+            _mf = _cdir / "figure_manifest.json"
+            if not _mf.is_file():
+                continue
+            try:
+                _entries = json.loads(_mf.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(_entries, dict):
+                _entries = _entries.get("figures", [])
+            for _e in _entries if isinstance(_entries, list) else []:
+                if isinstance(_e, dict) and _e.get("file_path"):
+                    _cap = str(_e.get("caption") or _e.get("title") or "")
+                    _cap = " ".join(_cap.replace("[", "(").replace("]", ")").split())
+                    if _cap:
+                        _manifest_captions.setdefault(Path(_e["file_path"]).name, _cap)
         # Distribute figures to relevant sections based on filename keywords
         _fig_placement: dict[str, list[str]] = {
             "method": [],       # architecture, method, model, pipeline diagrams
             "result": [],       # experiment, comparison, ablation charts
             "intro": [],        # concept, overview, illustration
         }
-        _fig_counter = len(_already_referenced)  # start numbering after existing figs
         for cf in chart_files[:6]:
-            _fig_counter += 1
             stem_lower = cf.stem.lower()
-            label = cf.stem.replace("_", " ").title()
-            fig_md = f"![Figure {_fig_counter}: {label}](charts/{cf.name})"
+            # Prefer the FigureAgent caption; else turn "fig_clinical_readiness_radar"
+            # / "pipeline_overview_1" into a readable title. Numbering is left to LaTeX.
+            _title_stem = re.sub(r"^fig_|_\d+$", "", cf.stem)
+            label = (
+                _manifest_captions.get(cf.name)
+                or _title_stem.replace("_", " ").strip().capitalize()
+                or cf.stem
+            )
+            fig_md = f"![{label}](charts/{cf.name})"
             if any(k in stem_lower for k in ("architecture", "model", "pipeline", "method", "flowchart")):
                 _fig_placement["method"].append(fig_md)
             elif any(k in stem_lower for k in ("experiment", "comparison", "ablation", "result", "metric")):
