@@ -712,3 +712,16 @@ class TestPromptsIntegration:
         assert "review" in sp.system.lower()
         assert "reward" in sp.user
         assert "APPROVE" in sp.user or "REVISE" in sp.user
+
+
+def test_hard_validate_warns_when_primary_metric_never_printed() -> None:
+    agent = CodeAgent.__new__(CodeAgent)
+    silent = {"main.py": 'if __name__ == "__main__":\n    print(f"auroc: {0.6}")\n'}
+    printed = {"main.py": 'if __name__ == "__main__":\n    print(f"primary_metric: {0.6}")\n'}
+
+    critical, warnings = agent._hard_validate(silent, metric="primary_metric")
+    assert not critical
+    assert any("primary_metric" in w for w in warnings)
+    assert not any(
+        "primary_metric" in w for w in agent._hard_validate(printed, metric="primary_metric")[1]
+    )

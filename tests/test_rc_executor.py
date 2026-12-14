@@ -2809,11 +2809,63 @@ class TestTimeoutAwareRefine:
 
         rc_executor._execute_iterative_refine(stage_dir, run_dir, cfg, adapters, llm=llm)
 
-        prompts = [c[-1]["content"] for c in llm.calls if c]
+        prompts = [
+            c[-1]["content"] for c in llm.calls
+            if c and "did not print its primary metric" not in c[-1]["content"]
+        ]
         assert len(prompts) >= 2
         assert "never reported `best_loss`" not in prompts[0]
         assert "never reported `best_loss`" in prompts[1]
         assert "final_auroc" in prompts[1]
+
+    def test_primary_metric_is_taken_from_reported_results(
+        self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle
+    ) -> None:
+        import sys
+
+        self._prepare_timed_out_run(run_dir)
+        _write_prior_artifact(run_dir, 9, "exp_plan.yaml", (
+            "metrics:\n  primary_metric:\n    name: mean_lopo_auroc\n"
+            "    description: Mean leave-one-patient-out AUROC per method.\n"
+        ))
+        stage_dir = run_dir / "stage-13"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        cfg = RCConfig.from_dict({
+            "project": {"name": "rc-test", "mode": "docs-first"},
+            "research": {"topic": "test topic", "domains": ["ml"]},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "local"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:1234/v1",
+                "api_key_env": "RC_TEST_KEY",
+                "api_key": "inline-test-key",
+                "primary_model": "fake-model",
+            },
+            "experiment": {
+                "mode": "sandbox",
+                "time_budget_sec": 120,
+                "max_iterations": 1,
+                "metric_key": "primary_metric",
+                "metric_direction": "maximize",
+                "sandbox": {"python_path": sys.executable},
+            },
+        }, project_root=tmp_path, check_paths=False)
+        # Real per-method results, but never a `primary_metric:` line
+        llm = FakeLLMClient(
+            "```python\nprint('condition=rf mean_lopo_auroc: 0.61')\n"
+            "print('condition=lr mean_lopo_auroc: 0.46')\n```"
+        )
+
+        rc_executor._execute_iterative_refine(stage_dir, run_dir, cfg, adapters, llm=llm)
+
+        log = json.loads((stage_dir / "refinement_log.json").read_text())
+        assert log["best_metric"] == pytest.approx(0.61)
+        assert log["iterations"][0]["sandbox"]["metrics"]["primary_metric"] == pytest.approx(0.61)
+        mapping = json.loads((run_dir / "primary_metric_map.json").read_text())
+        assert mapping["method"] == "name_match"
+        assert "rf/mean_lopo_auroc" in mapping["keys"]
 
     def test_runtime_repair_that_loses_the_metric_is_reverted(
         self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle

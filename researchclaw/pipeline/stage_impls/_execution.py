@@ -35,6 +35,7 @@ from researchclaw.pipeline._helpers import (
     _utcnow_iso,
     _write_stage_meta,
 )
+from researchclaw.pipeline.primary_metric import resolve_primary_metric
 from researchclaw.pipeline.stages import Stage, StageStatus
 from researchclaw.prompts import PromptManager
 
@@ -343,6 +344,19 @@ def _execute_experiment_run(
         effective_metrics = result.metrics
         if not effective_metrics and result.stdout:
             effective_metrics = _parse_metrics_from_stdout(result.stdout)
+        # Code often reports real results under its own names and never prints
+        # metric_key: take it from those results instead of losing the run.
+        _pm_info = None
+        if effective_metrics:
+            effective_metrics = dict(effective_metrics)
+            _pm_info = resolve_primary_metric(
+                effective_metrics,
+                metric_key=config.experiment.metric_key,
+                metric_direction=config.experiment.metric_direction,
+                exp_plan=_read_prior_artifact(run_dir, "exp_plan.yaml") or "",
+                run_dir=run_dir,
+                llm=llm,
+            )
 
         # Determine run status: completed / partial (timed out with data) / failed
         # R6-2: Detect stdout failure signals even when exit code is 0
@@ -390,6 +404,8 @@ def _execute_experiment_run(
         }
         if structured_results is not None:
             run_payload["structured_results"] = structured_results
+        if _pm_info is not None:
+            run_payload["primary_metric_resolution"] = _pm_info
         # Auto-generate results.json from parsed metrics if sandbox didn't produce one
         if structured_results is None and effective_metrics:
             auto_results = {"source": "stdout_parsed", "metrics": effective_metrics}
@@ -745,6 +761,20 @@ def _execute_iterative_refine(
             return True
         return candidate > current if maximize else candidate < current
 
+    _pm_plan_text = _read_prior_artifact(run_dir, "exp_plan.yaml") or ""
+
+    def _fill_primary(metrics: object) -> None:
+        """Add metric_key from the run's own metrics when the code didn't print it."""
+        if isinstance(metrics, dict) and metrics:
+            resolve_primary_metric(
+                metrics,
+                metric_key=metric_key,
+                metric_direction=metric_direction,
+                exp_plan=_pm_plan_text,
+                run_dir=run_dir,
+                llm=llm,
+            )
+
     def _find_metric(metrics: dict[str, object], key: str) -> float | None:
         """R13-4: Find metric value with fuzzy key matching.
 
@@ -831,6 +861,7 @@ def _execute_iterative_refine(
                     if isinstance(payload.get("key_metrics"), dict)
                     else {}
                 )
+            _fill_primary(metrics)
             metric_val = (
                 _find_metric(metrics, metric_key)
                 if isinstance(metrics, dict)
@@ -1274,6 +1305,7 @@ def _execute_iterative_refine(
                 version_dir,
                 timeout_sec=config.experiment.time_budget_sec,
             )
+            _fill_primary(rerun.metrics)
             metric_val = _find_metric(rerun.metrics, metric_key)
             # R19-1: Store stdout (capped) so PAIRED lines survive for Stage 14
             _stdout_cap = rerun.stdout[:50000] if rerun.stdout else ""
@@ -1324,6 +1356,7 @@ def _execute_iterative_refine(
                 if not rerun.metrics and rerun.stdout:
                     from researchclaw.experiment.sandbox import parse_metrics as _parse_sb_metrics
                     partial = _parse_sb_metrics(rerun.stdout)
+                    _fill_primary(partial)
                     if partial:
                         iter_record["sandbox"]["metrics"] = partial
                         metric_val = _find_metric(partial, metric_key)
@@ -1386,6 +1419,7 @@ def _execute_iterative_refine(
                         version_dir,
                         timeout_sec=config.experiment.time_budget_sec,
                     )
+                    _fill_primary(rerun2.metrics)
                     _metric_after_fix = _find_metric(rerun2.metrics, metric_key)
                     iter_record["sandbox_after_fix"] = {
                         "returncode": rerun2.returncode,

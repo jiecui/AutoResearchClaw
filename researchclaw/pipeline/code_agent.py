@@ -684,7 +684,7 @@ class CodeAgent:
         self._log_event("Phase 2.5: Hard validation gates")
 
         for attempt in range(self._cfg.hard_validation_max_repairs + 1):
-            critical, warnings = self._hard_validate(files)
+            critical, warnings = self._hard_validate(files, metric=metric)
 
             # Log warnings
             for w in warnings:
@@ -718,7 +718,7 @@ class CodeAgent:
         return files
 
     def _hard_validate(
-        self, files: dict[str, str],
+        self, files: dict[str, str], metric: str = "",
     ) -> tuple[list[str], list[str]]:
         """Run AST-based checks and classify as CRITICAL or WARNING.
 
@@ -879,6 +879,19 @@ class CodeAgent:
                     )
             except SyntaxError:
                 pass  # Already caught by syntax check above
+
+        # 8. The primary metric should be printed under its configured name.
+        #    Warning only: stages 12/13 can fill it in from the run's own
+        #    reported metrics (primary_metric.resolve_primary_metric).
+        if metric and not any(
+            re.search(rf"[\"'][^\"'\n]*\b{re.escape(metric)}\b", code)
+            for fname, code in files.items()
+            if fname.endswith(".py")
+        ):
+            warnings.append(
+                f"No file prints the primary metric as `{metric}: <value>`; "
+                "the pipeline will infer it from the other reported metrics."
+            )
 
         return critical, warnings
 
