@@ -280,6 +280,16 @@ class TestMergeBracketCites:
         assert "\\cite{x2020a, y2021b} end." in out
 
 
+class TestSemicolonBracketCites:
+    def test_semicolon_separated_keys_become_one_cite(self) -> None:
+        from researchclaw.templates import get_template
+        from researchclaw.templates.converter import markdown_to_latex
+
+        md = "# T\n\n## Abstract\nA.\n\n## Intro\nPretraining [lou2024mtlssu; lemoine2026perse] helps.\n"
+        tex = markdown_to_latex(md, get_template("article"))
+        assert "\\cite{lou2024mtlssu, lemoine2026perse} helps." in tex
+
+
 class TestFigureCaptionNumbering:
     def test_manual_figure_numbers_are_removed(self) -> None:
         md = (

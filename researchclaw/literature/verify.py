@@ -826,13 +826,15 @@ def verify_citations(
                     result.confidence,
                 )
 
-        # L1: arXiv ID — only if DOI and OpenAlex both failed
-        if result is None and arxiv_id:
+        # L1: arXiv ID — if DOI and OpenAlex both failed, or OpenAlex has
+        # no record yet (recent preprints often aren't indexed)
+        if arxiv_id and (result is None or result.status == VerifyStatus.HALLUCINATED):
             if api_call_count > 0:
                 time.sleep(_DELAY_ARXIV)
-            result = verify_by_arxiv_id(arxiv_id, title)
+            arxiv_result = verify_by_arxiv_id(arxiv_id, title)
             api_call_count += 1
-            if result is not None:
+            if arxiv_result is not None:
+                result = arxiv_result
                 logger.info(
                     "L1 arXiv ID [%s] %s → %s (%.2f)",
                     key,

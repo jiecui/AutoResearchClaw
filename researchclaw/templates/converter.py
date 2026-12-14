@@ -25,6 +25,12 @@ from researchclaw.templates.conference import ConferenceTemplate
 _render_counters = threading.local()
 
 
+def _to_cite(m: re.Match[str]) -> str:
+    """``[a, b]`` or ``[a; b]`` (cite keys) -> ``\\cite{a, b}``."""
+    keys = [k.strip() for k in re.split(r"[,;]", m.group(1)) if k.strip()]
+    return "\\cite{" + ", ".join(keys) + "}"
+
+
 def _reset_render_counters() -> None:
     """Reset per-render figure and table counters for the current thread."""
     _render_counters.table = 0
@@ -175,14 +181,14 @@ def _sanitize_latex_output(
         re.DOTALL,
     )
     _cite_re = re.compile(
-        rf"\[({_CITE_KEY_PAT_L}(?:\s*,\s*{_CITE_KEY_PAT_L})*)\]"
+        rf"\[({_CITE_KEY_PAT_L}(?:\s*[,;]\s*{_CITE_KEY_PAT_L})*)\]"
     )
 
     def _cite_outside_verbatim(tex_src: str) -> str:
         parts = _VERBATIM_RE.split(tex_src)
         for i, part in enumerate(parts):
             if not _VERBATIM_RE.match(part):
-                parts[i] = _cite_re.sub(r"\\cite{\1}", part)
+                parts[i] = _cite_re.sub(_to_cite, part)
         return "".join(parts)
 
     tex = _cite_outside_verbatim(tex)
@@ -1605,8 +1611,8 @@ def _convert_inline(text: str) -> str:
     # (e.g., roijers2017multiobjective, abels2019dynamic)
     _CITE_KEY_PAT = r"[a-zA-Z][a-zA-Z0-9_-]*\d{4}[a-zA-Z0-9_]*"
     text = re.sub(
-        rf"\[({_CITE_KEY_PAT}(?:\s*,\s*{_CITE_KEY_PAT})*)\]",
-        r"\\cite{\1}",
+        rf"\[({_CITE_KEY_PAT}(?:\s*[,;]\s*{_CITE_KEY_PAT})*)\]",
+        _to_cite,
         text,
     )
 

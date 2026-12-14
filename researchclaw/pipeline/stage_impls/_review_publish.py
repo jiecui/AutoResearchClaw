@@ -2258,9 +2258,7 @@ def _execute_export_publish(
         if valid_keys:
             _all_cited: set[str] = set()
             # Bracket-format citations [key]
-            _all_cited.update(
-                _re.findall(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]", final_paper)
-            )
+            _all_cited.update(_bracket_cite_keys(final_paper))
             # \cite{key, key2} format (original + latex-converted)
             for _src in (
                 final_paper,
@@ -2869,6 +2867,20 @@ def _remove_bibtex_entries(bib_text: str, keys_to_remove: set[str]) -> str:
     return "\n\n".join(kept) + "\n" if kept else ""
 
 
+_BRACKET_KEY = r"[a-zA-Z][a-zA-Z0-9_-]*\d{4}[a-zA-Z0-9_]*"
+_BRACKET_CITE_RE = re.compile(rf"\[({_BRACKET_KEY}(?:\s*[,;]\s*{_BRACKET_KEY})*)\]")
+
+
+def _bracket_cite_keys(text: str) -> set[str]:
+    """Cite keys in markdown brackets: ``[a]``, ``[a, b]`` and ``[a; b]``."""
+    return {
+        k.strip()
+        for m in _BRACKET_CITE_RE.finditer(text)
+        for k in re.split(r"[,;]", m.group(1))
+        if k.strip()
+    }
+
+
 def _remove_citations_from_text(text: str, keys_to_remove: set[str]) -> str:
     """Remove \\cite{key} and [key] references for specified citation keys."""
 
@@ -2882,10 +2894,15 @@ def _remove_citations_from_text(text: str, keys_to_remove: set[str]) -> str:
 
     text = re.sub(r"\\cite\{([^}]+)\}", _filter_cite, text)
 
-    # Markdown: [key]
-    for key in keys_to_remove:
-        text = re.sub(rf"\[{re.escape(key)}\]", "", text)
-    return text
+    # Markdown: [key] and multi-key [a, b] / [a; b] brackets
+    def _filter_bracket(m: re.Match[str]) -> str:
+        keys = [k.strip() for k in re.split(r"[,;]", m.group(1))]
+        kept = [k for k in keys if k not in keys_to_remove]
+        if not kept:
+            return ""
+        return "[" + ", ".join(kept) + "]"
+
+    return _BRACKET_CITE_RE.sub(_filter_bracket, text)
 
 
 # ---------------------------------------------------------------------------
@@ -2992,8 +3009,22 @@ def _execute_citation_verify(
     # FIX-5: Filter low-relevance citations and enforce hard cap
     RELEVANCE_THRESHOLD = 0.5
     MAX_CITATIONS = 60
+    # Review mode: studies in the evidence table passed screening and full
+    # eligibility assessment; an LLM relevance score must not drop them.
+    from researchclaw.pipeline._review import is_review_mode
+    from researchclaw.review.evidence import load_evidence_rows
+
+    protected_keys: set[str] = set()
+    if is_review_mode(config):
+        protected_keys = {
+            str(r.get("cite_key"))
+            for r in load_evidence_rows(_read_prior_artifact(run_dir, "evidence_table.json"))
+            if r.get("cite_key")
+        }
     low_relevance_keys: set[str] = set()
     for cr in report.results:
+        if cr.cite_key in protected_keys:
+            continue
         if cr.relevance_score is not None and cr.relevance_score < RELEVANCE_THRESHOLD:
             low_relevance_keys.add(cr.cite_key)
 
@@ -3005,13 +3036,15 @@ def _execute_citation_verify(
     remaining = [
         cr for cr in report.results
         if cr.cite_key not in low_relevance_keys
+        and cr.cite_key not in protected_keys
         and cr.status != VerifyStatus.HALLUCINATED
     ]
-    if len(remaining) > MAX_CITATIONS:
+    n_protected = sum(1 for cr in report.results if cr.cite_key in protected_keys)
+    if len(remaining) + n_protected > MAX_CITATIONS and remaining:
         remaining.sort(
             key=lambda c: c.relevance_score if c.relevance_score is not None else _DEFAULT_RELEVANCE,
         )
-        overflow = remaining[:len(remaining) - MAX_CITATIONS]
+        overflow = remaining[:len(remaining) + n_protected - MAX_CITATIONS]
         for cr in overflow:
             low_relevance_keys.add(cr.cite_key)
         logger.info(
@@ -3055,9 +3088,7 @@ def _execute_citation_verify(
     if paper_text.strip():
         _vbib_keys = set(re.findall(r"@\w+\{([^,]+),", verified_bib))
         _cited_in_paper: set[str] = set()
-        _cited_in_paper.update(
-            re.findall(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]", paper_text)
-        )
+        _cited_in_paper.update(_bracket_cite_keys(paper_text))
         for _cm in re.finditer(r"\\cite\{([^}]+)\}", paper_text):
             _cited_in_paper.update(
                 k.strip() for k in _cm.group(1).split(",")

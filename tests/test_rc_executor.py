@@ -1747,6 +1747,11 @@ class TestRemoveCitationsFromText:
         result = rc_executor._remove_citations_from_text(text, {"venus2024"})
         assert r"\cite{good2024}" in result
 
+    def test_cleans_markdown_multi_key_brackets(self) -> None:
+        text = "A [good2024, venus2024] B [venus2024; mars2023x] C [venus2024]."
+        result = rc_executor._remove_citations_from_text(text, {"venus2024"})
+        assert result == "A [good2024] B [mars2023x] C ."
+
 
 class TestCollectRawExperimentMetrics:
     """Tests for _collect_raw_experiment_metrics() helper."""

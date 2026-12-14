@@ -140,6 +140,37 @@ class TestParseBibtexEntries:
         assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
         assert not list(tmp_path.glob("*.json"))  # not cached
 
+    def test_arxiv_id_checked_when_openalex_finds_nothing(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{carmo2025sefef,
+              title = {SeFEF: A Seizure Forecasting Evaluation Framework},
+              eprint = {2510.11275},
+              year = {2025},
+            }
+        """)
+        confirmed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.VERIFIED,
+            confidence=1.0, method="arxiv_id", details="Confirmed via arXiv",
+        )
+        not_indexed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.HALLUCINATED,
+            confidence=0.7, method="openalex", details="No results found via OpenAlex",
+        )
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch.object(verify_mod, "verify_by_openalex", return_value=not_indexed),
+            patch.object(verify_mod, "verify_by_arxiv_id", return_value=confirmed) as by_id,
+        ):
+            report = verify_citations(bib, inter_verify_delay=0)
+
+        by_id.assert_called_once_with("2510.11275", "SeFEF: A Seizure Forecasting Evaluation Framework")
+        assert report.verified == 1 and report.hallucinated == 0
+
     def test_empty_bib(self) -> None:
         assert parse_bibtex_entries("") == []
 
@@ -465,6 +496,37 @@ class TestVerifyCitations:
         assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
         assert not list(tmp_path.glob("*.json"))  # not cached
 
+    def test_arxiv_id_checked_when_openalex_finds_nothing(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{carmo2025sefef,
+              title = {SeFEF: A Seizure Forecasting Evaluation Framework},
+              eprint = {2510.11275},
+              year = {2025},
+            }
+        """)
+        confirmed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.VERIFIED,
+            confidence=1.0, method="arxiv_id", details="Confirmed via arXiv",
+        )
+        not_indexed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.HALLUCINATED,
+            confidence=0.7, method="openalex", details="No results found via OpenAlex",
+        )
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch.object(verify_mod, "verify_by_openalex", return_value=not_indexed),
+            patch.object(verify_mod, "verify_by_arxiv_id", return_value=confirmed) as by_id,
+        ):
+            report = verify_citations(bib, inter_verify_delay=0)
+
+        by_id.assert_called_once_with("2510.11275", "SeFEF: A Seizure Forecasting Evaluation Framework")
+        assert report.verified == 1 and report.hallucinated == 0
+
     def test_empty_bib(self) -> None:
         report = verify_citations("")
         assert report.total == 0
@@ -585,6 +647,37 @@ class TestFilterVerifiedBibtex:
         assert "OpenAlex unreachable" in report.results[0].details
         assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
         assert not list(tmp_path.glob("*.json"))  # not cached
+
+    def test_arxiv_id_checked_when_openalex_finds_nothing(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{carmo2025sefef,
+              title = {SeFEF: A Seizure Forecasting Evaluation Framework},
+              eprint = {2510.11275},
+              year = {2025},
+            }
+        """)
+        confirmed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.VERIFIED,
+            confidence=1.0, method="arxiv_id", details="Confirmed via arXiv",
+        )
+        not_indexed = CitationResult(
+            cite_key="", title="SeFEF", status=VerifyStatus.HALLUCINATED,
+            confidence=0.7, method="openalex", details="No results found via OpenAlex",
+        )
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch.object(verify_mod, "verify_by_openalex", return_value=not_indexed),
+            patch.object(verify_mod, "verify_by_arxiv_id", return_value=confirmed) as by_id,
+        ):
+            report = verify_citations(bib, inter_verify_delay=0)
+
+        by_id.assert_called_once_with("2510.11275", "SeFEF: A Seizure Forecasting Evaluation Framework")
+        assert report.verified == 1 and report.hallucinated == 0
 
     def test_empty_bib(self) -> None:
         report = VerificationReport()

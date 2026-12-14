@@ -948,3 +948,38 @@ def test_prisma_exclusion_reasons_are_shortened_and_merged() -> None:
         "No usable results: 9", "not eligible (title/abstract): 3",
         "Animal study only: 2", "Duplicate report: 1", "other reasons: 1",
     ]
+
+
+def test_citation_verify_keeps_included_studies_in_review_mode(
+    monkeypatch: pytest.MonkeyPatch, run_dir: Path, review_config: RCConfig
+) -> None:
+    import researchclaw.literature.verify as rc_verify
+    from researchclaw.pipeline.stage_impls import _review_publish as rp
+
+    keys = ["lou2024mtlssu", "lemoine2026perse", "offtopic2020x"]
+    bib = "\n".join(f"@article{{{k},\n  title = {{Paper {k}}},\n  year = {{2024}},\n}}" for k in keys)
+    _write(run_dir, 22, "references.bib", bib)
+    _write(run_dir, 22, "paper_final.md",
+           "# Review\n\nPretraining [lou2024mtlssu; lemoine2026perse] and [offtopic2020x].\n")
+    _write(run_dir, 14, "evidence_table.json", json.dumps({"studies": [
+        {"cite_key": "lou2024mtlssu"}, {"cite_key": "lemoine2026perse"}]}))
+
+    def fake_verify(bib_text: str, **_kw: Any) -> Any:
+        return rc_verify.VerificationReport(
+            total=3, verified=3,
+            results=[rc_verify.CitationResult(cite_key=k, title=k, status=rc_verify.VerifyStatus.VERIFIED,
+                                              confidence=1.0, method="doi") for k in keys],
+        )
+
+    monkeypatch.setattr(rc_verify, "verify_citations", fake_verify)
+    monkeypatch.setattr(rp, "_check_citation_relevance", lambda *_a: {k: 0.1 for k in keys})
+    stage_dir = run_dir / "stage-23"
+    stage_dir.mkdir()
+
+    rp._execute_citation_verify(stage_dir, run_dir, review_config, AdapterBundle(), llm=object())
+
+    verified_bib = (stage_dir / "references_verified.bib").read_text()
+    assert "lou2024mtlssu" in verified_bib and "lemoine2026perse" in verified_bib
+    assert "offtopic2020x" not in verified_bib  # not an included study: filtered
+    paper = (stage_dir / "paper_final_verified.md").read_text()
+    assert "[lou2024mtlssu, lemoine2026perse]" in paper and "offtopic2020x" not in paper
