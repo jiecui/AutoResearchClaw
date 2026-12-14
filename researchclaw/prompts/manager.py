@@ -117,13 +117,19 @@ class PromptManager:
         *,
         domain: str = "ml",
         extra_prompts: dict[str, str] | None = None,
+        review_mode: bool = False,
     ) -> None:
         self._domain = domain if domain in SUPPORTED_DOMAINS else "ml"
+        self._review_mode = review_mode
         stages, debate_hyp, debate_ana = _load_bank(self._domain)
 
         # Deep-copy so mutations don't leak across PromptManager instances
         # or back into the module-level banks.
         self._stages: dict[str, dict[str, Any]] = {k: dict(v) for k, v in stages.items()}
+        if review_mode:
+            from researchclaw.prompts.review import apply_review_overlay
+
+            apply_review_overlay(self._stages)
         self._blocks: dict[str, str] = dict(_DEFAULT_BLOCKS)
         self._sub_prompts: dict[str, dict[str, Any]] = {
             k: dict(v) for k, v in _DEFAULT_SUB_PROMPTS.items()
@@ -149,6 +155,10 @@ class PromptManager:
     @property
     def domain(self) -> str:
         return self._domain
+
+    @property
+    def review_mode(self) -> bool:
+        return self._review_mode
 
     # -- loading ----------------------------------------------------------
 

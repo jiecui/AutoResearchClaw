@@ -612,7 +612,7 @@ def execute_stage(
     _t_health_start = _time.monotonic()
     contract: StageContract = CONTRACTS[stage]
 
-    from researchclaw.pipeline._review import stage_input_files
+    from researchclaw.pipeline._review import is_review_mode, stage_input_files
 
     for input_file in stage_input_files(stage, tuple(contract.input_files or ()), config):
         found = _read_prior_artifact(run_dir, input_file)
@@ -659,6 +659,7 @@ def execute_stage(
                 stage_key: path_or_text
                 for stage_key, path_or_text in getattr(config.prompts, "extra_prompts", ())  # type: ignore[attr-defined]
             } or None,
+            review_mode=is_review_mode(config),
         )
         try:
             result = executor(

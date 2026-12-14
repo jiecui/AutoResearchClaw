@@ -699,6 +699,7 @@ def _execute_literature_screen(
         config.research.topic, config.research.domains
     )
     filtered_rows: list[dict[str, Any]] = []
+    prefilter_dropped: list[dict[str, Any]] = []
     dropped_count = 0
     for raw_line in candidates_text.strip().splitlines():
         row = _safe_json_loads(raw_line, {})
@@ -716,9 +717,11 @@ def _execute_literature_screen(
             filtered_rows.append(row)
         else:
             dropped_count += 1
+            prefilter_dropped.append(row)
     # If pre-filter dropped everything, fall back to original (safety valve)
     if not filtered_rows:
         filtered_rows = _parse_jsonl_rows(candidates_text)
+        prefilter_dropped = []
     # Sort by keyword overlap (descending) before the char cap below drops
     # anything — candidates arrive in raw search order (whichever query/
     # source happened to return them), not relevance order. Without this,
@@ -752,6 +755,19 @@ def _execute_literature_screen(
         dropped_count,
         topic_keywords[:8],
     )
+
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config) and llm is not None:
+        return _screen_for_review(
+            stage_dir,
+            run_dir,
+            config,
+            llm=llm,
+            prompts=prompts,
+            rows=filtered_rows,
+            prefilter_dropped=prefilter_dropped,
+        )
 
     shortlist: list[dict[str, Any]] = []
     model_rejected_all = False
@@ -867,6 +883,165 @@ def _execute_literature_screen(
     )
 
 
+def _norm_title(title: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(title or "").lower()).strip()
+
+
+def _screening_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Compact candidate representation sent to the screening LLM."""
+    out = {
+        k: row[k]
+        for k in ("paper_id", "title", "year", "venue", "abstract", "evidence")
+        if row.get(k)
+    }
+    out.setdefault("paper_id", row.get("paper_id") or row.get("id") or "")
+    return out
+
+
+def _screen_for_review(
+    stage_dir: Path,
+    run_dir: Path,
+    config: RCConfig,
+    *,
+    llm: LLMClient,
+    prompts: PromptManager | None,
+    rows: list[dict[str, Any]],
+    prefilter_dropped: list[dict[str, Any]],
+) -> StageResult:
+    """Review-mode Stage 5: screen every candidate in batches.
+
+    Every candidate gets a recorded decision (``screening_log.jsonl``) so the
+    review can report PRISMA screening counts. Included papers are ranked by
+    relevance and capped at ``review.max_shortlist``.
+    """
+    _pm = prompts or PromptManager(review_mode=True)
+    batch_size = config.review.screen_batch_size
+    domains = ", ".join(config.research.domains) if config.research.domains else "general"
+    log: list[dict[str, Any]] = []
+
+    def _log(row: dict[str, Any], stage: str, decision: str, reason: str,
+             score: float | None = None) -> None:
+        log.append({
+            "paper_id": row.get("paper_id", ""),
+            "title": row.get("title", ""),
+            "year": row.get("year", 0),
+            "source": row.get("source", ""),
+            "stage": stage,
+            "decision": decision,
+            "reason": reason,
+            "relevance_score": score,
+        })
+
+    for row in prefilter_dropped:
+        _log(row, "keyword_prefilter", "excluded", "no topic keyword in title/abstract")
+
+    included: list[dict[str, Any]] = []
+    errors = 0
+    for start in range(0, len(rows), batch_size):
+        batch = rows[start:start + batch_size]
+        candidates_text = "\n".join(
+            json.dumps(_screening_row(r), ensure_ascii=False) for r in batch
+        )
+        sp = _pm.for_stage(
+            "literature_screen",
+            evolution_overlay=_get_evolution_overlay(run_dir, "literature_screen"),
+            topic=config.research.topic,
+            domains=domains,
+            quality_threshold=config.research.quality_threshold,
+            candidates_text=candidates_text,
+        )
+        decisions: list[dict[str, Any]] | None = None
+        for _attempt in range(2):
+            resp = _chat_with_prompt(
+                llm, sp.system, sp.user, json_mode=sp.json_mode, max_tokens=sp.max_tokens
+            )
+            payload = _safe_json_loads(resp.content, {})
+            raw = payload.get("decisions") if isinstance(payload, dict) else None
+            if isinstance(raw, list) and raw:
+                decisions = [d for d in raw if isinstance(d, dict)]
+                break
+        by_id = {str(d.get("paper_id", "")): d for d in decisions or [] if d.get("paper_id")}
+        by_title = {_norm_title(d.get("title")): d for d in decisions or [] if d.get("title")}
+        for row in batch:
+            d = by_id.get(str(row.get("paper_id", ""))) or by_title.get(_norm_title(row.get("title")))
+            if d is None:
+                errors += 1
+                _log(row, "title_abstract", "error", "no screening decision returned")
+                continue
+            try:
+                score = float(d.get("relevance_score", 0.0))
+            except (TypeError, ValueError):
+                score = 0.0
+            reason = str(d.get("reason", "")).strip()
+            if d.get("include") is True or str(d.get("include")).lower() == "true":
+                kept = dict(row)
+                kept["relevance_score"] = round(score, 3)
+                kept["keep_reason"] = reason
+                included.append(kept)
+            else:
+                _log(row, "title_abstract", "excluded", reason or "not eligible", score)
+        logger.info(
+            "Stage 5 (review): screened %d/%d candidates",
+            min(start + batch_size, len(rows)), len(rows),
+        )
+
+    included.sort(key=lambda r: r.get("relevance_score", 0.0), reverse=True)
+    cap = config.review.max_shortlist
+    shortlist, beyond_cap = included[:cap], included[cap:]
+    for row in shortlist:
+        _log(row, "title_abstract", "included", row.get("keep_reason", ""),
+             row.get("relevance_score"))
+    for row in beyond_cap:
+        _log(row, "title_abstract", "excluded",
+             f"eligible but beyond review.max_shortlist ({cap})",
+             row.get("relevance_score"))
+
+    _write_jsonl(stage_dir / "screening_log.jsonl", log)
+    meta = {
+        "mode": "review",
+        "candidates": len(rows) + len(prefilter_dropped),
+        "prefilter_excluded": len(prefilter_dropped),
+        "screened": len(rows),
+        "screening_errors": errors,
+        "eligible": len(included),
+        "excluded_at_screening": len(rows) - len(included) - errors,
+        "beyond_cap": len(beyond_cap),
+        "shortlisted": len(shortlist),
+    }
+    (stage_dir / "screen_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    if not shortlist:
+        failed = errors == len(rows)
+        logger.warning(
+            "Stage 5 (review): no papers included (%s) — pausing pipeline",
+            "screening failed" if failed else "all excluded",
+        )
+        return StageResult(
+            stage=Stage.LITERATURE_SCREEN,
+            status=StageStatus.PAUSED,
+            artifacts=("screen_meta.json", "screening_log.jsonl"),
+            error=(
+                "Screening returned no decisions (LLM error)"
+                if failed
+                else "All candidates were excluded at screening"
+            ),
+            evidence_refs=("stage-05/screen_meta.json",),
+            decision="screening_failed" if failed else "rejected_all",
+        )
+
+    _write_jsonl(stage_dir / "shortlist.jsonl", shortlist)
+    logger.info(
+        "Stage 5 (review): %d eligible, %d shortlisted, %d excluded, %d errors",
+        len(included), len(shortlist), meta["excluded_at_screening"], errors,
+    )
+    return StageResult(
+        stage=Stage.LITERATURE_SCREEN,
+        status=StageStatus.DONE,
+        artifacts=("shortlist.jsonl", "screening_log.jsonl", "screen_meta.json"),
+        evidence_refs=("stage-05/shortlist.jsonl", "stage-05/screening_log.jsonl"),
+    )
+
+
 def _execute_knowledge_extract(
     stage_dir: Path,
     run_dir: Path,
@@ -925,66 +1100,151 @@ def _execute_knowledge_extract(
             decision="upstream_blocked",
         )
 
-    # Inject web context from Stage 4 if available
+    # Inject web context from Stage 4 if available (shortened: it is sent
+    # with every batch)
     web_context = _read_prior_artifact(run_dir, "web_context.md") or ""
-    if web_context:
-        shortlist = shortlist + "\n\n--- Web Search Context ---\n" + web_context[:10_000]
+    web_block = (
+        "\n\n--- Web Search Context ---\n" + web_context[:3_000] if web_context else ""
+    )
 
+    from researchclaw.pipeline._review import is_review_mode
+
+    review = is_review_mode(config)
+    paper_rows = _parse_jsonl_rows(shortlist)
+    batch_size = config.review.card_batch_size
     cards_dir = stage_dir / "cards"
     cards_dir.mkdir(parents=True, exist_ok=True)
     cards: list[dict[str, Any]] = []
-    if llm is not None:
-        _pm = prompts or PromptManager()
-        _overlay = _get_evolution_overlay(run_dir, "knowledge_extract")
-        sp = _pm.for_stage("knowledge_extract", evolution_overlay=_overlay, shortlist=shortlist)
-        resp = _chat_with_prompt(
-            llm,
-            sp.system,
-            sp.user,
-            json_mode=sp.json_mode,
-            max_tokens=sp.max_tokens,
-        )
-        payload = _safe_json_loads(resp.content, {})
-        if isinstance(payload, dict) and isinstance(payload.get("cards"), list):
-            cards = [item for item in payload["cards"] if isinstance(item, dict)]
-    if not cards:
-        rows = _parse_jsonl_rows(shortlist)
-        for idx, paper in enumerate(rows[:6]):
-            title = str(paper.get("title", f"Paper {idx + 1}"))
-            cards.append(
-                {
-                    "card_id": f"card-{idx + 1}",
-                    "title": title,
-                    "problem": f"How to improve {config.research.topic}",
-                    "method": "Template method summary",
-                    "data": "Template dataset",
-                    "metrics": "Template metric",
-                    "findings": "Template key finding",
-                    "limitations": "Template limitation",
-                    "citation": str(paper.get("url", "")),
-                    "cite_key": str(paper.get("cite_key", "")),
-                }
+    template_cards = 0
+    failed_batches = 0
+    _pm = prompts or PromptManager(review_mode=review)
+    _overlay = _get_evolution_overlay(run_dir, "knowledge_extract") if llm else ""
+    for start in range(0, len(paper_rows), batch_size):
+        batch = paper_rows[start:start + batch_size]
+        batch_cards: list[dict[str, Any]] = []
+        if llm is not None:
+            batch_text = "\n".join(
+                json.dumps(_card_input_row(r), ensure_ascii=False) for r in batch
+            ) + web_block
+            sp = _pm.for_stage(
+                "knowledge_extract",
+                evolution_overlay=_overlay,
+                shortlist=batch_text,
+                topic=config.research.topic,
             )
+            for _attempt in range(2):  # one retry per batch
+                resp = _chat_with_prompt(
+                    llm, sp.system, sp.user, json_mode=sp.json_mode, max_tokens=sp.max_tokens
+                )
+                payload = _safe_json_loads(resp.content, {})
+                raw = payload.get("cards") if isinstance(payload, dict) else None
+                if isinstance(raw, list) and raw:
+                    batch_cards = [c for c in raw if isinstance(c, dict)]
+                    break
+        matched = _match_cards_to_papers(batch, batch_cards)
+        if any(card is None for card in matched):
+            failed_batches += 1
+        for paper, card in zip(batch, matched):
+            if card is None:
+                card = _template_card(paper, config.research.topic)
+                template_cards += 1
+            else:
+                for key in ("paper_id", "title", "cite_key"):
+                    if paper.get(key):
+                        card[key] = paper[key]
+                if paper.get("evidence") and not card.get("evidence"):
+                    card["evidence"] = paper["evidence"]
+            cards.append(card)
+
+    if template_cards:
+        logger.warning(
+            "Stage 6: %d of %d knowledge cards are templates (%d batch(es) "
+            "without a usable LLM answer)",
+            template_cards, len(cards), failed_batches,
+        )
+
+    card_fields = ["cite_key", "problem", "method", "data", "metrics",
+                   "findings", "limitations", "citation"]
+    if review:
+        card_fields = ["cite_key", "approach_category", "study_design",
+                       "data_population", "validation", "outcomes", "problem",
+                       "method", "findings", "limitations", "evidence",
+                       "citation"]
     for idx, card in enumerate(cards):
-        card_id = _safe_filename(str(card.get("card_id", f"card-{idx + 1}")))
-        parts = [f"# {card.get('title', card_id)}", ""]
-        for key in (
-            "cite_key",
-            "problem",
-            "method",
-            "data",
-            "metrics",
-            "findings",
-            "limitations",
-            "citation",
-        ):
-            parts.append(f"## {key.title()}")
-            parts.append(str(card.get(key, "")))
+        card["card_id"] = f"card-{idx + 1}"
+        parts = [f"# {card.get('title', card['card_id'])}", ""]
+        for key in card_fields:
+            value = card.get(key, "")
+            if key == "outcomes" and isinstance(value, list):
+                value = "\n".join(
+                    f"- {o.get('metric', '?')}: {o.get('value', '?')} {o.get('unit', '') or ''}".rstrip()
+                    for o in value if isinstance(o, dict)
+                )
+            heading = key.replace("_", " ").title() if review else key.title()
+            parts.append(f"## {heading}")
+            parts.append(str(value))
             parts.append("")
-        (cards_dir / f"{card_id}.md").write_text("\n".join(parts), encoding="utf-8")
+        (cards_dir / f"{card['card_id']}.md").write_text("\n".join(parts), encoding="utf-8")
+    (stage_dir / "cards.json").write_text(
+        json.dumps(
+            {"cards": cards, "template_cards": template_cards, "papers": len(paper_rows)},
+            indent=2, ensure_ascii=False, default=str,
+        ),
+        encoding="utf-8",
+    )
     return StageResult(
         stage=Stage.KNOWLEDGE_EXTRACT,
         status=StageStatus.DONE,
-        artifacts=("cards/",),
+        artifacts=("cards/", "cards.json"),
         evidence_refs=("stage-06/cards/",),
     )
+
+
+def _card_input_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Fields of a shortlisted paper that the card extractor needs."""
+    return {
+        k: row[k]
+        for k in ("paper_id", "cite_key", "title", "year", "venue", "doi",
+                  "url", "abstract", "evidence")
+        if row.get(k)
+    }
+
+
+def _match_cards_to_papers(
+    papers: list[dict[str, Any]], cards: list[dict[str, Any]]
+) -> list[dict[str, Any] | None]:
+    """Align LLM cards with the batch's papers (id → cite_key → title → order)."""
+    result: list[dict[str, Any] | None] = [None] * len(papers)
+    unused = list(range(len(cards)))
+    for key, norm in (("paper_id", str), ("cite_key", str), ("title", _norm_title)):
+        for i, paper in enumerate(papers):
+            if result[i] is not None or not paper.get(key):
+                continue
+            want = norm(paper[key])
+            for j in unused:
+                if cards[j].get(key) and norm(cards[j][key]) == want:
+                    result[i] = dict(cards[j])
+                    unused.remove(j)
+                    break
+    # Remaining cards without matching identifiers: assign in order.
+    for i in range(len(papers)):
+        if result[i] is None and unused:
+            result[i] = dict(cards[unused.pop(0)])
+    return result
+
+
+def _template_card(paper: dict[str, Any], topic: str) -> dict[str, Any]:
+    return {
+        "paper_id": str(paper.get("paper_id", "")),
+        "title": str(paper.get("title", "")),
+        "cite_key": str(paper.get("cite_key", "")),
+        "problem": f"How to improve {topic}",
+        "method": "Template method summary",
+        "data": "Template dataset",
+        "metrics": "Template metric",
+        "findings": "Template key finding",
+        "limitations": "Template limitation",
+        "citation": str(paper.get("url", "")),
+        "evidence": str(paper.get("evidence", "")),
+        "is_template": True,
+    }
