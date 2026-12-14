@@ -931,6 +931,7 @@ def test_review_known_values_include_counts_and_shares() -> None:
         {"n_studies": 8, "by_category": {"deep learning": 3}, "metrics": {}},
     )
     assert {0.8, 300.0, 8.0, 3.0, 37.5, 38} <= known  # 3/8 studies = 37.5%
+    assert 5.0 in known  # the other 5 of 8 studies
     assert not {0.99, 77.0, 10.1016} & known  # rejected values and identifiers
 
 

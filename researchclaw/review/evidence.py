@@ -95,19 +95,23 @@ def review_known_values(
 ) -> set[float]:
     """Numbers a review paper may print: evidence values, PRISMA and study counts.
 
-    Shares of the included studies (``count / n_studies`` as a percentage,
-    whole or one decimal) are included so that honest derived percentages
-    are not flagged.
+    Complements (``n_studies - count``) and shares of the included studies
+    (``count / n_studies`` as a percentage, whole or one decimal) are
+    included so that honest derived counts and percentages are not flagged.
     """
     known = evidence_values(rows)
     counts: set[int] = set(_count_values(prisma or {}))
     summary = summary or {}
-    counts.update(_count_values({k: v for k, v in summary.items() if k != "metrics"}))
+    n = summary.get("n_studies") or len(rows)
+    study_counts = set(_count_values({k: v for k, v in summary.items() if k != "metrics"}))
+    if isinstance(n, int) and n > 0:
+        # "the remaining 34 studies" = included studies minus one category
+        study_counts.update(n - c for c in list(study_counts) if 0 < c < n)
+    counts.update(study_counts)
     for metric in (summary.get("metrics") or {}).values():
         if isinstance(metric, dict):
             known.update(_numbers_in({k: metric.get(k) for k in ("n_studies", "min", "max")}))
     known.update(float(c) for c in counts)
-    n = summary.get("n_studies") or len(rows)
     if isinstance(n, int) and n > 0:
         for c in counts:
             if 0 < c <= n:
