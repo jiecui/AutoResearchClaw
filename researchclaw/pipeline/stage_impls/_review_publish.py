@@ -727,6 +727,9 @@ def _execute_quality_gate(
         "Quality gate PASSED: score %.1f >= threshold %.1f",
         score, threshold,
     )
+    # A signal left by an earlier degraded pass (e.g. before a rerun) would
+    # otherwise make Stage 22 stamp a stale "degraded mode" note on the paper.
+    (run_dir / "degradation_signal.json").unlink(missing_ok=True)
     return StageResult(
         stage=Stage.QUALITY_GATE,
         status=StageStatus.DONE,

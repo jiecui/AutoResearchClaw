@@ -2647,6 +2647,50 @@ class TestPartialTimeoutStatus:
             assert payload["status"] == "failed"
 
 
+class TestQualityGateDegradationSignal:
+    def test_passing_gate_clears_stale_degradation_signal(
+        self, tmp_path: Path, run_dir: Path, adapters: AdapterBundle
+    ) -> None:
+        cfg = RCConfig.from_dict({
+            "project": {"name": "rc-test", "mode": "docs-first"},
+            "research": {
+                "topic": "test topic", "quality_threshold": 7.0,
+                "graceful_degradation": True,
+            },
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "local"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {
+                "provider": "openai-compatible",
+                "base_url": "http://localhost:1234/v1",
+                "api_key_env": "RC_TEST_KEY",
+                "api_key": "inline-test-key",
+                "primary_model": "fake-model",
+            },
+            "experiment": {"mode": "sandbox", "metric_key": "auroc"},
+        }, project_root=tmp_path, check_paths=False)
+        _write_prior_artifact(run_dir, 19, "paper_revised.md", "# Paper\n\nAUROC 0.59.\n")
+        _write_prior_artifact(run_dir, 14, "experiment_summary.json", json.dumps({
+            "best_run": {"status": "completed", "metrics": {"auroc": 0.59}},
+            "metrics_summary": {"auroc": {"mean": 0.59}},
+            "condition_summaries": {"rf": {"metrics": {"auroc": 0.59}}},
+        }))
+        stale = run_dir / "degradation_signal.json"
+        stale.write_text(json.dumps({"score": 5.8, "threshold": 7.0}))
+        llm = FakeLLMClient(json.dumps({
+            "score_1_to_10": 8, "verdict": "Accept", "strengths": [], "weaknesses": [],
+        }))
+        stage_dir = run_dir / "stage-20"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+
+        result = rc_executor._execute_quality_gate(
+            stage_dir, run_dir, cfg, adapters, llm=llm,
+        )
+
+        assert result.status.name == "DONE"
+        assert not stale.exists()
+
+
 class TestTimeoutAwareRefine:
     """Test timeout-aware prompt injection in iterative refine (R4-1b)."""
 
