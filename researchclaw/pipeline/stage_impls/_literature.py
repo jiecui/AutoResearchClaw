@@ -957,8 +957,9 @@ def _screen_for_review(
 
     included: list[dict[str, Any]] = []
     errors = 0
-    for start in range(0, len(rows), batch_size):
-        batch = rows[start:start + batch_size]
+
+    def _screen(batch: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+        """One decision per row (None if the LLM gave none we can match)."""
         candidates_text = "\n".join(
             json.dumps(_screening_row(r), ensure_ascii=False) for r in batch
         )
@@ -970,20 +971,35 @@ def _screen_for_review(
             quality_threshold=config.research.quality_threshold,
             candidates_text=candidates_text,
         )
-        decisions: list[dict[str, Any]] | None = None
+        matched: list[dict[str, Any] | None] = [None] * len(batch)
         for _attempt in range(2):
             resp = _chat_with_prompt(
                 llm, sp.system, sp.user, json_mode=sp.json_mode, max_tokens=sp.max_tokens
             )
             payload = _safe_json_loads(resp.content, {})
             raw = payload.get("decisions") if isinstance(payload, dict) else None
-            if isinstance(raw, list) and raw:
-                decisions = [d for d in raw if isinstance(d, dict)]
+            decisions = [d for d in raw if isinstance(d, dict)] if isinstance(raw, list) else []
+            by_id = {str(d.get("paper_id", "")): d for d in decisions if d.get("paper_id")}
+            by_title = {_norm_title(d.get("title")): d for d in decisions if d.get("title")}
+            matched = [
+                by_id.get(str(row.get("paper_id", ""))) or by_title.get(_norm_title(row.get("title")))
+                for row in batch
+            ]
+            # A reply whose ids/titles match none of the batch is as bad as
+            # no reply: ask again.
+            if any(d is not None for d in matched):
                 break
-        by_id = {str(d.get("paper_id", "")): d for d in decisions or [] if d.get("paper_id")}
-        by_title = {_norm_title(d.get("title")): d for d in decisions or [] if d.get("title")}
-        for row in batch:
-            d = by_id.get(str(row.get("paper_id", ""))) or by_title.get(_norm_title(row.get("title")))
+        return matched
+
+    for start in range(0, len(rows), batch_size):
+        batch = rows[start:start + batch_size]
+        matched = _screen(batch)
+        missing = [i for i, d in enumerate(matched) if d is None]
+        if missing:
+            # Re-screen only the rows the LLM skipped or mislabelled.
+            for i, d in zip(missing, _screen([batch[i] for i in missing])):
+                matched[i] = d
+        for row, d in zip(batch, matched):
             if d is None:
                 errors += 1
                 _log(row, "title_abstract", "error", "no screening decision returned")

@@ -354,6 +354,38 @@ def test_review_screening_batches_logs_every_paper_and_caps(
     }
 
 
+def test_review_screening_reasks_for_unmatched_rows(
+    run_dir: Path, review_config: RCConfig
+) -> None:
+    from researchclaw.pipeline.stage_impls._literature import _execute_literature_screen
+    from researchclaw.prompts import PromptManager
+
+    _write(run_dir, 4, "candidates.jsonl", "\n".join(json.dumps(r) for r in _candidates(4)))
+
+    def respond(user: str, n: int) -> dict[str, Any]:
+        batch = _jsonl_rows(user, "Candidates JSONL:")
+        if n == 1:  # ids the batch doesn't contain: nothing matches
+            return {"decisions": [{"paper_id": f"x{i}", "include": True} for i in range(4)]}
+        if n == 2:  # skips p3
+            return {"decisions": [{"paper_id": r["paper_id"], "include": True}
+                                  for r in batch if r["paper_id"] != "p3"]}
+        return {"decisions": [{"paper_id": r["paper_id"], "include": False, "reason": "off"}
+                              for r in batch]}
+
+    cfg = replace(review_config, review=replace(review_config.review, screen_batch_size=10))
+    llm = _ScriptedLLM(respond)
+    stage_dir = run_dir / "stage-05"
+    stage_dir.mkdir()
+    _execute_literature_screen(stage_dir, run_dir, cfg, AdapterBundle(), llm=llm,
+                               prompts=PromptManager(review_mode=True))
+
+    assert len(llm.calls) == 3
+    assert [r["paper_id"] for r in _jsonl_rows(llm.calls[2], "Candidates JSONL:")] == ["p3"]
+    meta = json.loads((stage_dir / "screen_meta.json").read_text())
+    assert meta["screening_errors"] == 0
+    assert meta["eligible"] == 3 and meta["excluded_at_screening"] == 1
+
+
 def test_cards_are_batched_with_template_fallback_per_batch(
     run_dir: Path, review_config: RCConfig
 ) -> None:
