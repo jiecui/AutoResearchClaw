@@ -586,3 +586,91 @@ def test_review_figures_skip_validation_plot_with_too_few_values(tmp_path: Path)
     counts = build_prisma_counts({"total_candidates": 3}, {"candidates": 3, "shortlisted": 1}, rows, [])
     names = {p.name for p in make_review_figures(counts, rows, tmp_path)}
     assert names == {"fig_prisma_flow.png", "fig_studies_per_year.png", "fig_studies_by_approach.png"}
+
+
+# ── Stages 16-20 writing and judging ──────────────────────────────────────
+
+
+def test_review_overlay_replaces_writing_prompts() -> None:
+    from researchclaw.prompts import PromptManager
+
+    kw = dict(preamble="P", academic_style_guide="", topic_constraint="", feedback="",
+              analysis="A", decision="D", venue_guidance="")
+    research = PromptManager().for_stage("paper_outline", **kw)
+    review = PromptManager(review_mode=True).for_stage("paper_outline", **kw)
+    assert "catchy method name" in research.user
+    assert "catchy method name" not in review.user
+    assert "Review Methodology" in review.user
+    pm = PromptManager(review_mode=True)
+    assert "NO NEW METHOD" in pm.for_stage("paper_draft", preamble="", topic_constraint="",
+                                           citation_instruction="", outline="",
+                                           venue_guidance="").system
+    assert "SEARCH AND SELECTION" in pm.for_stage("peer_review", topic="t", draft="d",
+                                                  experiment_evidence="e").user
+    assert "absence of new experiments" in pm.for_stage("quality_gate", quality_threshold="7",
+                                                        revised="x").user
+
+
+def test_review_draft_uses_review_record_and_structure(
+    run_dir: Path, review_config: RCConfig
+) -> None:
+    from researchclaw.pipeline.stage_impls._paper_writing import _execute_paper_draft
+    from researchclaw.prompts import PromptManager
+
+    _write(run_dir, 16, "outline.md", "# Outline\n## Theme ML\n## Theme non-ML")
+    _write(run_dir, 14, "prisma_counts.json", json.dumps({
+        "identification": {"records_identified": 80, "by_source": {}, "other_sources": 0,
+                           "duplicates_removed": 20},
+        "screening": {"records_screened": 60, "records_excluded": 55, "exclusion_reasons": {}},
+        "eligibility": {"reports_assessed": 5, "reports_excluded": 2, "exclusion_reasons": {}},
+        "included": {"studies": 3},
+    }))
+    _write(run_dir, 14, "evidence_table.json", json.dumps({"studies": [
+        {"cite_key": "cook2013", "title": "Prospective advisory", "year": 2013},
+    ]}))
+    _write(run_dir, 14, "evidence_table.md", "| Study |\n|---|\n| [cook2013] |")
+    _write(run_dir, 14, "analysis.md", "# Evidence\n## Thematic synthesis\nML vs non-ML ...")
+    _write(run_dir, 5, "shortlist.jsonl", json.dumps({"cite_key": "bg2019", "title": "Background"}))
+    (run_dir / "stage-14" / "charts").mkdir()
+    (run_dir / "stage-14" / "charts" / "fig_prisma_flow.png").write_bytes(b"png")
+
+    sections = iter([
+        "## Title\nSeizure forecasting: a critical review\n\n## Abstract\nx\n\n"
+        "## Introduction\nx\n\n## Review Methodology\nx",
+        "## Overview of Included Studies\nx\n\n## Machine-learning approaches\nx",
+        "## Comparative Analysis\nx\n\n## Limitations of This Review\nx\n\n## Conclusion\nx",
+    ])
+
+    def respond(_user: str, _n: int) -> Any:
+        return {}
+
+    llm = _ScriptedLLM(respond)
+
+    def chat(messages: list[dict[str, str]], **_kw: Any) -> Any:
+        llm.calls.append(messages[-1]["content"])
+
+        class _R:
+            content = next(sections)
+            finish_reason = "stop"
+            truncated = False
+
+        return _R()
+
+    llm.chat = chat  # type: ignore[method-assign]
+    stage_dir = run_dir / "stage-17"
+    stage_dir.mkdir()
+    result = _execute_paper_draft(
+        stage_dir, run_dir, review_config, AdapterBundle(), llm=llm,
+        prompts=PromptManager(review_mode=True),
+    )
+
+    assert result.status == StageStatus.DONE, result.error
+    draft = (stage_dir / "paper_draft.md").read_text()
+    assert "## Review Methodology" in draft and "## Limitations of This Review" in draft
+    assert "## Method\n" not in draft and "## Experiments" not in draft
+    first = llm.calls[0]
+    assert "Records identified: 80" in first  # PRISMA counts from the record
+    assert "[cook2013]" in first and "[bg2019]" in first
+    assert first.index("[cook2013]") < first.index("[bg2019]")  # included studies first
+    assert "fig_prisma_flow.png" in first
+    assert "MethodName" not in first

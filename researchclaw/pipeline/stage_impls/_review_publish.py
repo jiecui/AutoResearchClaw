@@ -202,6 +202,16 @@ def _execute_peer_review(
 ) -> StageResult:
     draft = _read_prior_artifact(run_dir, "paper_draft.md") or ""
     experiment_evidence = _collect_experiment_evidence(run_dir)
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config):
+        # A review's "evidence" is its search/selection record and the
+        # extracted evidence table, not experiment runs.
+        experiment_evidence = "\n\n".join(filter(None, [
+            "PRISMA counts:\n" + (_read_prior_artifact(run_dir, "prisma_counts.json") or "(missing)"),
+            "Review protocol:\n" + (_read_prior_artifact(run_dir, "review_protocol.md") or "(missing)"),
+            "Evidence table:\n" + (_read_prior_artifact(run_dir, "evidence_table.md") or "(missing)")[:30_000],
+        ]))
 
     # Review must not be written by the model that wrote the paper: when an
     # independent reviewer is configured it answers here instead of the

@@ -202,6 +202,152 @@ REVIEW_STAGES: dict[str, dict[str, Any]] = {
         "json_mode": True,
         "max_tokens": 2048,
     },
+    # ── Stage 16: outline (replaces the conference-paper outline) ───────
+    "paper_outline": {
+        "system": (
+            "You plan critical literature review articles for peer-reviewed "
+            "journals. A review's contribution is its synthesis and appraisal "
+            "of existing work — never a new method, framework name or acronym."
+            "{venue_guidance}"
+        ),
+        "user": (
+            "{preamble}\n\n"
+            "{academic_style_guide}\n\n"
+            "Create a detailed outline in markdown for a critical review article.\n"
+            "Use this structure (theme sections come from the taxonomy/themes in "
+            "the evidence synthesis):\n"
+            "1. Introduction — motivation, scope, the review questions, what this "
+            "review adds over earlier reviews.\n"
+            "2. Review Methodology — sources searched and date, search queries, "
+            "year range, eligibility criteria, screening and selection (PRISMA "
+            "counts and flow diagram), data extraction and appraisal criteria.\n"
+            "3. Overview of Included Studies — characteristics (years, approach "
+            "categories, data, validation levels), the evidence table and figures.\n"
+            "4..k. One section per theme — critical comparison within the theme.\n"
+            "k+1. Comparative Analysis — across themes: reported performance, "
+            "validation rigour, data and comparability of results.\n"
+            "k+2. Translation and Practical Readiness — what stands between the "
+            "evidence and real-world use.\n"
+            "k+3. Open Challenges and Future Directions.\n"
+            "k+4. Limitations of This Review.\n"
+            "k+5. Conclusion.\n\n"
+            "For each section give goals, a word target, the studies to cite "
+            "([cite_key]) and the tables/figures to use (figure files are listed in "
+            "the evidence synthesis). Propose 3 descriptive candidate titles that "
+            "state the topic and that the article is a review — do NOT invent a "
+            "method name or acronym. Do NOT plan experiments.\n"
+            "{topic_constraint}"
+            "{feedback}"
+            "Evidence synthesis:\n{analysis}\n\nCoverage check:\n{decision}"
+        ),
+        "max_tokens": 8192,
+    },
+    # ── Stage 17: draft system prompt (per-call instructions are built in
+    # _write_review_sections) ──────────────────────────────────────────
+    "paper_draft": {
+        "system": (
+            "You write critical literature review articles for peer-reviewed "
+            "journals.{venue_guidance}\n\n"
+            "PRINCIPLES:\n"
+            "1. SYNTHESIS: Organise by theme and compare studies; never "
+            "summarise papers one after another.\n"
+            "2. APPRAISAL: Weigh each result by the strength of its evidence "
+            "(validation level, data, sample size) before comparing it.\n"
+            "3. BALANCE: Treat competing approaches even-handedly; state where "
+            "evidence is weak or missing.\n"
+            "4. TRACEABILITY: Every statement about a study cites it as "
+            "[cite_key]. Only use numbers from the evidence table, the computed "
+            "summary or the PRISMA counts — never estimate or invent values.\n"
+            "5. NO NEW METHOD: Do not propose, name or evaluate a new method, "
+            "framework or acronym, and do not describe experiments as if you "
+            "ran them.\n"
+            "6. PROSE: Write flowing academic prose; tables summarise evidence."
+        ),
+        "user": (
+            "{preamble}\n\n{topic_constraint}{citation_instruction}\n\n"
+            "Outline:\n{outline}"
+        ),
+    },
+    # ── Stage 18: peer review of a review article ───────────────────────
+    "peer_review": {
+        "system": "You are a critical but fair reviewer for a journal that publishes review articles.",
+        "user": (
+            "Review this literature review article on: {topic}\n"
+            "Output markdown with Reviewer A (review methodologist), Reviewer B "
+            "(domain expert) and Reviewer C (critical appraisal / translation "
+            "expert), each with strengths, weaknesses and actionable revisions.\n\n"
+            "Check specifically:\n"
+            "1. SEARCH AND SELECTION: Are sources, dates, queries, eligibility "
+            "criteria and PRISMA counts reported and consistent with the record "
+            "below? Is the flow diagram referenced?\n"
+            "2. COVERAGE AND BALANCE: Are the main approaches and landmark studies "
+            "covered? Are competing approaches treated even-handedly?\n"
+            "3. SYNTHESIS, NOT LISTING: Does each thematic section compare and "
+            "appraise studies, or merely summarise them one by one?\n"
+            "4. ACCURACY: Do reported numbers and characterisations match the "
+            "evidence table? Is every claim about a study cited?\n"
+            "5. CRITICAL APPRAISAL: Is the strength of evidence (validation level, "
+            "data, sample size) weighed when comparing results?\n"
+            "6. ACTIONABLE CONCLUSIONS: Are open challenges specific, and do the "
+            "conclusions follow from the evidence?\n"
+            "7. FORM: Flowing prose, informative tables and figures, a descriptive "
+            "title without invented acronyms.\n\n"
+            "Paper draft:\n{draft}\n\n"
+            "Search, selection and evidence record:\n{experiment_evidence}"
+        ),
+        "max_tokens": 8192,
+    },
+    # ── Stage 19: revision of a review article ──────────────────────────
+    "paper_revision": {
+        "system": (
+            "You revise literature review articles. Keep every factual claim "
+            "traceable to a cited study and keep reported numbers exactly as in "
+            "the draft's evidence."
+        ),
+        "user": (
+            "{academic_style_guide}\n"
+            "{narrative_writing_rules}\n"
+            "{anti_hedging_rules}\n"
+            "{anti_repetition_rules}\n"
+            "Revise the review article to address all reviewer comments.\n"
+            "Return revised markdown only.\n\n"
+            "REVISION RULES:\n"
+            "- Keep the review structure (Introduction, Review Methodology, "
+            "Overview of Included Studies, thematic sections, Comparative "
+            "Analysis, Readiness, Open Challenges, Limitations of This Review, "
+            "Conclusion). Do NOT add Method/Experiments sections or a new method.\n"
+            "- Keep PRISMA counts and other numbers exactly as stated; do not "
+            "invent new values.\n"
+            "- Turn study-by-study listing into comparison and appraisal.\n"
+            "- Keep the figure references (![Caption](charts/...)).\n"
+            "- CITATION FORMAT (CRITICAL): keep citations in [cite_key] format "
+            "exactly as in the draft, and do NOT add citation keys that are not "
+            "already in the draft.\n"
+            "{writing_structure}\n"
+            "{topic_constraint}\n"
+            "Reviews:\n{reviews}\n\n"
+            "Draft:\n{draft}"
+        ),
+        "max_tokens": 16384,
+    },
+    # ── Stage 20: quality gate for a review article ─────────────────────
+    "quality_gate": {
+        "system": "You are the final quality gate for a literature review article.",
+        "user": (
+            "Evaluate this review article and return JSON.\n"
+            "Schema: {score_1_to_10:number, verdict:string, strengths:[...], "
+            "weaknesses:[...], required_actions:[...]}.\n"
+            "Score on: transparency of search and selection (PRISMA-style "
+            "reporting); coverage and balance; critical synthesis rather than "
+            "listing; appraisal of evidence strength; accuracy and citation of "
+            "every claim; specific, well-founded conclusions and open "
+            "challenges; clarity. Do not penalise the absence of new "
+            "experiments — this is a review.\n"
+            "Threshold: {quality_threshold}\n"
+            "Paper:\n{revised}"
+        ),
+        "json_mode": True,
+    },
 }
 
 

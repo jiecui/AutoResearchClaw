@@ -26,6 +26,7 @@ from researchclaw.pipeline._helpers import (
     _generate_framework_diagram_prompt,
     _generate_neurips_checklist,
     _get_evolution_overlay,
+    _parse_jsonl_rows,
     _read_best_analysis,
     _read_prior_artifact,
     _safe_json_loads,
@@ -335,6 +336,198 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
         "NEVER paste raw metric paths (like 'condition/env/step/metric: value') "
         "into the paper. Always convert to formatted LaTeX tables or inline prose.\n"
     ), has_parsed_metrics
+
+
+def _is_review_paper(config: RCConfig) -> bool:
+    from researchclaw.pipeline._review import is_review_mode
+
+    return is_review_mode(config)
+
+
+def _build_review_context(run_dir: Path, config: RCConfig) -> str:
+    """Everything Stage 17 needs to write a review, from Stages 3-15 artifacts."""
+    from researchclaw.review.prisma import prisma_markdown
+    from researchclaw.review.summary import summary_markdown
+
+    def _json(name: str) -> dict[str, Any]:
+        data = _safe_json_loads(_read_prior_artifact(run_dir, name) or "", {})
+        return data if isinstance(data, dict) else {}
+
+    search = _json("search_meta.json")
+    search_record = "\n".join([
+        f"- Sources searched: {', '.join(config.literature_search.sources)}"
+        + (", plus web search" if config.web_search.enabled else ""),
+        f"- Search date: {str(search.get('ts', 'not recorded'))[:10]}",
+        f"- Publication years: {search.get('year_min', 'all')} onwards",
+        f"- Queries ({len(search.get('queries_used') or [])}): "
+        + "; ".join(str(q) for q in (search.get("queries_used") or [])[:40]),
+    ])
+    prisma = _json("prisma_counts.json")
+    summary = _json("evidence_summary.json")
+    analysis = _read_prior_artifact(run_dir, "analysis.md") or ""
+    synthesis = analysis.split("## Thematic synthesis", 1)[1] if "## Thematic synthesis" in analysis else ""
+    charts = sorted(
+        p.name for d in sorted(run_dir.glob("stage-14/charts")) for p in d.glob("*.png")
+    )
+    parts = [
+        "# REVIEW RECORD (ground truth for this paper)",
+        "## Search record\n" + search_record,
+        "## Review questions\n" + (_read_prior_artifact(run_dir, "review_questions.md") or ""),
+        "## Review protocol\n" + (_read_prior_artifact(run_dir, "review_protocol.md") or ""),
+        "## PRISMA counts (quote exactly)\n" + (prisma_markdown(prisma) if prisma else "(missing)"),
+        "## Computed evidence summary (quote exactly)\n" + (summary_markdown(summary) if summary else "(missing)"),
+        "## Evidence table\n" + (_read_prior_artifact(run_dir, "evidence_table.md") or "(missing)")[:30_000],
+        "## Figures available (reference as ![Caption](charts/<file>))\n"
+        + ("\n".join(f"- {c}" for c in charts) or "- none"),
+        "## Thematic synthesis from Stage 14 (starting point)\n" + synthesis[:20_000],
+        "## Coverage check\n" + (_read_prior_artifact(run_dir, "decision.md") or ""),
+    ]
+    return "\n\n".join(parts)
+
+
+def _review_citation_instruction(run_dir: Path) -> str:
+    """Citable references for a review: included studies first."""
+    from researchclaw.review.evidence import load_evidence_rows
+
+    included = load_evidence_rows(_read_prior_artifact(run_dir, "evidence_table.json"))
+    included_keys = {str(r.get("cite_key")) for r in included if r.get("cite_key")}
+    background = [
+        r for r in _parse_jsonl_rows(_read_prior_artifact(run_dir, "shortlist.jsonl") or "")
+        if r.get("cite_key") and str(r["cite_key"]) not in included_keys
+    ]
+
+    def line(r: dict[str, Any]) -> str:
+        return f"- [{r['cite_key']}] \"{r.get('title', '')}\" ({r.get('year', '')})"
+
+    return (
+        "\n\nINCLUDED STUDIES — the review's evidence base. Cite EVERY one at least "
+        "once where its evidence is discussed:\n"
+        + "\n".join(line(r) for r in included if r.get("cite_key"))
+        + "\n\nOTHER SCREENED PAPERS — background or context only:\n"
+        + ("\n".join(line(r) for r in background[:60]) or "- none")
+        + "\n\nCITATION RULES:\n"
+        "- Cite as [cite_key]; never invent keys or cite papers not listed.\n"
+        "- Do NOT write a References section; it is generated automatically.\n"
+        "- Cite the specific study for every reported number.\n"
+    )
+
+
+def _write_review_sections(
+    *,
+    llm: LLMClient,
+    pm: PromptManager,
+    run_dir: Path | None,
+    preamble: str,
+    topic_constraint: str,
+    citation_instruction: str,
+    outline: str,
+    review_context: str,
+    model_name: str = "",
+) -> str:
+    """Write a review article in 3 sequential LLM calls.
+
+    Call 1: Title, Abstract, Introduction, Review Methodology
+    Call 2: Overview of Included Studies, one section per theme
+    Call 3: Comparative Analysis, Readiness, Open Challenges,
+            Limitations of This Review, Conclusion
+    """
+    system = pm.for_stage(
+        "paper_draft",
+        evolution_overlay=_get_evolution_overlay(run_dir, "paper_draft"),
+        preamble=preamble,
+        topic_constraint=topic_constraint,
+        citation_instruction=citation_instruction,
+        outline=outline,
+        venue_guidance="",
+    ).system
+    max_tokens = 24000 if any(model_name.startswith(p) for p in ("gpt-5", "o3", "o4")) else 12000
+    common = (
+        f"{preamble}\n\n{topic_constraint}{citation_instruction}\n\n"
+        f"{review_context}\n\nOutline:\n{outline}\n\n"
+    )
+    rules = (
+        "\nRULES: flowing prose (tables for evidence summaries only); every "
+        "statement about a study cites it; numbers only from the review record "
+        "above; no new method, framework name or acronym; no References section. "
+        "Output markdown with ## headers.\n"
+    )
+
+    def _call(user: str, label: str, placeholder: str) -> str:
+        try:
+            return _chat_with_prompt(llm, system, user, max_tokens=max_tokens, retries=1).content.strip()
+        except Exception:  # noqa: BLE001
+            logger.error("Stage 17 (review): %s LLM call failed after retry — placeholder", label)
+            return placeholder
+
+    part1 = _call(
+        common
+        + "Write the first sections of the review article:\n\n"
+        "1. **Title** — descriptive, states the topic and that this is a review "
+        "(e.g. '...: a systematic review' or '...: a critical review'); no invented "
+        "acronym; at most 20 words.\n"
+        "2. **Abstract** (200-300 words) with the labelled parts Background, "
+        "Methods (sources, dates, eligibility, number of studies included), "
+        "Results (main comparative findings), Conclusions.\n"
+        "3. **Introduction** (800-1100 words): why the topic matters, the state of "
+        "the field, limitations of earlier reviews, the review questions, and the "
+        "article's organisation.\n"
+        "4. **Review Methodology** (600-900 words): sources and search date, "
+        "queries, year range, eligibility criteria, screening and selection with the "
+        "PRISMA counts exactly as in the record, data extraction and appraisal "
+        "criteria, and how themes were defined. Include the flow diagram as "
+        "![PRISMA 2020 flow diagram of study selection](charts/fig_prisma_flow.png) "
+        "if it is listed. State that screening and extraction were assisted by a "
+        "language model and based on titles, abstracts and metadata.\n"
+        "Start DIRECTLY with '## Title'." + rules,
+        "part 1",
+        "## Title\n[PLACEHOLDER — LLM call failed]\n\n## Abstract\n[PLACEHOLDER]\n\n"
+        "## Introduction\n[PLACEHOLDER]\n\n## Review Methodology\n[PLACEHOLDER]",
+    )
+    part2 = _call(
+        common
+        + f"Sections written so far:\n---\n{part1}\n---\n\n"
+        "Write the next sections:\n\n"
+        "5. **Overview of Included Studies** (500-800 words): characteristics of "
+        "the included studies using the computed summary (years, approach "
+        "categories, data, validation levels), a compact markdown table of the "
+        "included studies (study, year, approach, data, validation, key reported "
+        "outcome) with a descriptive caption, and the available study-count figures "
+        "(![Caption](charts/fig_studies_per_year.png), "
+        "![Caption](charts/fig_studies_by_approach.png)) if listed.\n"
+        "6+. **One section per theme** from the protocol/outline (600-1000 words "
+        "each): compare the studies in the theme — what they did, how results "
+        "compare, how strong the evidence is — and what remains unresolved. Use "
+        "subsections where helpful. Do not list studies one by one." + rules,
+        "part 2",
+        "## Overview of Included Studies\n[PLACEHOLDER — LLM call failed]",
+    )
+    part3 = _call(
+        common
+        + f"Sections written so far:\n---\n{part1}\n\n{part2}\n---\n\n"
+        "Write the final sections:\n\n"
+        "- **Comparative Analysis** (700-1000 words): across themes — reported "
+        "performance, validation rigour, data and comparability; weigh results by "
+        "evidence strength. Include "
+        "![Caption](charts/fig_performance_by_validation.png) if listed.\n"
+        "- **Translation and Practical Readiness** (400-700 words): what stands "
+        "between the evidence and real-world use.\n"
+        "- **Open Challenges and Future Directions** (500-800 words): specific, "
+        "evidence-based gaps and research priorities.\n"
+        "- **Limitations of This Review** (250-400 words): search scope and "
+        "sources, automated screening and abstract-based extraction, coverage gaps "
+        "from the coverage check, heterogeneity of reported metrics.\n"
+        "- **Conclusion** (150-250 words): the main answers to the review "
+        "questions." + rules,
+        "part 3",
+        "## Comparative Analysis\n[PLACEHOLDER — LLM call failed]\n\n"
+        "## Limitations of This Review\n[PLACEHOLDER]\n\n## Conclusion\n[PLACEHOLDER]",
+    )
+    draft = "\n\n".join([part1, part2, part3])
+    title = re.search(r"^## Title\b", draft, re.MULTILINE)
+    if title and title.start() > 200:
+        draft = draft[title.start():]
+    logger.info("Stage 17 (review): draft %d chars, ~%d words", len(draft), len(draft.split()))
+    return draft
 
 
 def _write_paper_sections(
@@ -2185,20 +2378,35 @@ def _execute_paper_draft(
         _paper_venue_guidance = ""
 
         # --- Section-by-section writing (3 calls) for conference-grade depth ---
-        draft = _write_paper_sections(
-            llm=llm,
-            pm=_pm,
-            run_dir=run_dir,
-            preamble=preamble,
-            topic_constraint=topic_constraint,
-            exp_metrics_instruction=exp_metrics_instruction,
-            citation_instruction=citation_instruction,
-            outline=outline,
-            model_name=config.llm.primary_model,
-            venue_label=_paper_venue_label,
-            venue_guidance=_paper_venue_guidance,
-            is_hep=_paper_is_hep,
-        )
+        from researchclaw.pipeline._review import is_review_mode
+
+        if is_review_mode(config):
+            draft = _write_review_sections(
+                llm=llm,
+                pm=_pm,
+                run_dir=run_dir,
+                preamble=preamble,
+                topic_constraint=topic_constraint,
+                citation_instruction=_review_citation_instruction(run_dir),
+                outline=outline,
+                review_context=_build_review_context(run_dir, config),
+                model_name=config.llm.primary_model,
+            )
+        else:
+            draft = _write_paper_sections(
+                llm=llm,
+                pm=_pm,
+                run_dir=run_dir,
+                preamble=preamble,
+                topic_constraint=topic_constraint,
+                exp_metrics_instruction=exp_metrics_instruction,
+                citation_instruction=citation_instruction,
+                outline=outline,
+                model_name=config.llm.primary_model,
+                venue_label=_paper_venue_label,
+                venue_guidance=_paper_venue_guidance,
+                is_hep=_paper_is_hep,
+            )
 
         # R7: Strip LLM-generated References section — it often fabricates arXiv IDs.
         import re as _re_r7
@@ -2209,6 +2417,33 @@ def _execute_paper_draft(
         if ref_match:
             draft = draft[:ref_match.start()].rstrip()
             logger.info("Stage 17: Stripped LLM-generated References section (R7 fix)")
+    elif _is_review_paper(config):
+        draft = f"""## Title
+Draft review: {config.research.topic}
+
+## Abstract
+Template abstract.
+
+## Introduction
+Template introduction.
+
+## Review Methodology
+Template methodology.
+
+## Overview of Included Studies
+Template overview.
+
+## Comparative Analysis
+Template comparison.
+
+## Limitations of This Review
+Template limitations.
+
+## Conclusion
+Template conclusion.
+
+Generated: {_utcnow_iso()}
+"""
     else:
         # Build template with real data if available
         results_section = "Template results summary."
