@@ -349,6 +349,23 @@ def _execute_search_strategy(
             if len(unique_queries) >= 8:
                 break
     queries_list = unique_queries
+
+    # Review mode: a Stage 15 coverage check that sent the run back here
+    # leaves suggested queries for the missing themes at the run root.
+    _gaps_path = run_dir / "coverage_gaps.json"
+    if _gaps_path.exists():
+        try:
+            _gaps = json.loads(_gaps_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            _gaps = {}
+        for gap in _gaps.get("gaps", []) if isinstance(_gaps, dict) else []:
+            for q in gap.get("suggested_queries", []) if isinstance(gap, dict) else []:
+                q = str(q).strip()
+                if q and q.lower() not in _seen_q:
+                    _seen_q.add(q.lower())
+                    queries_list.append(q)
+        logger.info("Stage 3: added coverage-gap queries (now %d)", len(queries_list))
+
     silent_fallback = fell_back_to_defaults and model_plan_parsed
     if silent_fallback:
         logger.warning(
@@ -401,6 +418,7 @@ def _execute_literature_collect(
     candidates: list[dict[str, Any]] = []
     bibtex_entries: list[str] = []
     real_search_succeeded = False
+    search_stats: dict[str, Any] = {}
 
     try:
         from researchclaw.literature.search import (
@@ -445,6 +463,7 @@ def _execute_literature_collect(
             consensus_limit=literature_config.consensus_max_results,
             consensus_year_min=literature_config.consensus_year_min,
             consensus_filters=literature_config.consensus_filters(),
+            stats=search_stats,
         )
         if papers:
             real_search_succeeded = True
@@ -661,6 +680,7 @@ def _execute_literature_collect(
                 "year_min": year_min,
                 "total_candidates": len(candidates),
                 "bibtex_entries": len(bibtex_entries),
+                **search_stats,
                 "ts": _utcnow_iso(),
             },
             indent=2,

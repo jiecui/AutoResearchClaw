@@ -100,6 +100,14 @@ def _execute_hypothesis_gen(
     llm: LLMClient | None = None,
     prompts: PromptManager | None = None,
 ) -> StageResult:
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config):
+        from researchclaw.pipeline.stage_impls._review_stages import execute_review_questions
+
+        return execute_review_questions(
+            stage_dir, run_dir, config, adapters, llm=llm, prompts=prompts
+        )
     synthesis = _read_prior_artifact(run_dir, "synthesis.md") or ""
 
     if llm is not None:

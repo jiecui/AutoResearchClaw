@@ -409,3 +409,180 @@ def test_review_overlay_only_in_review_mode() -> None:
         candidates_text="x",
     ).user
     assert review.review_mode and not research.review_mode
+
+
+# ── Stages 8 / 9 / 14 / 15 in review mode ─────────────────────────────────
+
+
+def _cards_fixture(run_dir: Path) -> None:
+    cards = [
+        {"card_id": "card-1", "paper_id": "p1", "cite_key": "cook2013", "title": "Prospective iEEG advisory",
+         "outcomes": [{"metric": "sensitivity", "value": 0.65}]},
+        {"card_id": "card-2", "paper_id": "p2", "cite_key": "kuhl2018", "title": "Deep learning forecasting",
+         "outcomes": [{"metric": "sensitivity", "value": 0.75}]},
+        {"card_id": "card-3", "paper_id": "p3", "cite_key": "baud2018", "title": "Multiday cycles",
+         "outcomes": [{"metric": "Sensitivity", "value": "0.8"}]},
+        {"card_id": "card-4", "paper_id": "p4", "cite_key": "off2020", "title": "Seizure detection only"},
+        {"card_id": "card-5", "paper_id": "p5", "cite_key": "tpl2021", "title": "Unparsed", "is_template": True},
+    ]
+    _write(run_dir, 6, "cards.json", json.dumps({"cards": cards}))
+    _write(run_dir, 5, "shortlist.jsonl", "\n".join(
+        json.dumps({"paper_id": f"p{i}", "year": 2010 + i, "source": "openalex"}) for i in range(1, 6)
+    ))
+    _write(run_dir, 4, "search_meta.json", json.dumps({
+        "total_candidates": 60, "records_identified": 80, "records_after_dedup": 55,
+        "identified_by_source": {"openalex": 50, "arxiv": 30},
+    }))
+    _write(run_dir, 5, "screen_meta.json", json.dumps({
+        "candidates": 60, "prefilter_excluded": 10, "excluded_at_screening": 45,
+        "beyond_cap": 0, "screening_errors": 0, "shortlisted": 5,
+    }))
+    _write(run_dir, 7, "synthesis.md", "# Synthesis\nClusters...")
+
+
+def _review_llm(decision: str = "expand_search") -> _ScriptedLLM:
+    def respond(user: str, _n: int) -> Any:
+        if "Cards JSONL:" in user:
+            rows = _jsonl_rows(user, "Cards JSONL:")
+            studies = []
+            for c in rows:
+                if c["card_id"] == "card-4":
+                    studies.append({"card_id": "card-4", "include": False,
+                                    "exclusion_reason": "detection, not forecasting"})
+                    continue
+                studies.append({
+                    "card_id": c["card_id"], "include": True,
+                    "theme": "ML" if c["card_id"] == "card-2" else "non-ML",
+                    "approach_category": "deep learning" if c["card_id"] == "card-2" else "cycle model",
+                    "validation_level": "prospective" if c["card_id"] == "card-1" else "held-out",
+                    "outcomes": c.get("outcomes", []),
+                    "appraisal": "ok",
+                })
+            return {"studies": studies}
+        if "Return JSON: {eligibility" in user:
+            return {"eligibility": {"include": ["forecasting studies"], "exclude": ["detection only"]},
+                    "themes": [{"name": "ML", "description": "learned"},
+                               {"name": "non-ML", "description": "dynamics"}]}
+        if "decision: 'proceed'|'expand_search'" in user:
+            return {"decision": decision, "rationale": "wearables missing",
+                    "gaps": [{"theme": "wearables", "missing": "no wearable studies",
+                              "suggested_queries": ["wearable seizure forecasting"]}]}
+        return {"_text": True}
+
+    llm = _ScriptedLLM(respond)
+    original = llm.chat
+
+    def chat(messages: list[dict[str, str]], **kw: Any) -> Any:
+        r = original(messages, **kw)
+        if '"_text": true' in r.content:  # markdown prompts get plain text back
+            class _T:
+                content = "## Review Questions\n1. RQ1 compare approaches\n## Taxonomy\n- ML\n- non-ML"
+            return _T()
+        return r
+
+    llm.chat = chat  # type: ignore[method-assign]
+    return llm
+
+
+def test_review_stages_8_to_15_produce_review_artifacts(
+    run_dir: Path, review_config: RCConfig
+) -> None:
+    from researchclaw.pipeline.stage_impls._analysis import (
+        _execute_research_decision,
+        _execute_result_analysis,
+    )
+    from researchclaw.pipeline.stage_impls._experiment_design import _execute_experiment_design
+    from researchclaw.pipeline.stage_impls._synthesis import _execute_hypothesis_gen
+    from researchclaw.prompts import PromptManager
+
+    _cards_fixture(run_dir)
+    llm = _review_llm()
+    pm = PromptManager(review_mode=True)
+    for stage, fn in ((8, _execute_hypothesis_gen), (9, _execute_experiment_design),
+                      (14, _execute_result_analysis), (15, _execute_research_decision)):
+        d = run_dir / f"stage-{stage:02d}"
+        d.mkdir(exist_ok=True)
+        result = fn(d, run_dir, review_config, AdapterBundle(), llm=llm, prompts=pm)
+        assert result.status == StageStatus.DONE, (stage, result.error)
+
+    assert "RQ1" in (run_dir / "stage-08" / "hypotheses.md").read_text()
+    assert "review_protocol" in (run_dir / "stage-09" / "exp_plan.yaml").read_text()
+    assert "detection only" in (run_dir / "stage-09" / "review_protocol.md").read_text()
+
+    s14 = run_dir / "stage-14"
+    table = json.loads((s14 / "evidence_table.json").read_text())
+    assert [s["cite_key"] for s in table["studies"]] == ["cook2013", "kuhl2018", "baud2018"]
+    assert table["studies"][0]["year"] == 2011  # from the shortlist, not the LLM
+    assert table["studies"][2]["outcomes"] == [{"metric": "Sensitivity", "value": 0.8, "unit": ""}]
+    reasons = {e["cite_key"]: e["exclusion_reason"] for e in table["excluded"]}
+    assert reasons == {"off2020": "detection, not forecasting", "tpl2021": "no extractable information"}
+
+    prisma = json.loads((s14 / "prisma_counts.json").read_text())
+    assert prisma["identification"] == {
+        "records_identified": 80, "by_source": {"openalex": 50, "arxiv": 30},
+        "other_sources": 5, "duplicates_removed": 25,
+    }
+    assert prisma["screening"]["records_excluded"] == 55
+    assert prisma["eligibility"]["reports_assessed"] == 5
+    assert prisma["eligibility"]["reports_excluded"] == 2
+    assert prisma["included"]["studies"] == 3
+
+    charts = {p.name for p in (s14 / "charts").glob("*.png")}
+    assert charts == {"fig_prisma_flow.png", "fig_studies_per_year.png",
+                      "fig_studies_by_approach.png", "fig_performance_by_validation.png"}
+    analysis = (s14 / "analysis.md").read_text()
+    for heading in ("## PRISMA flow", "## Study characteristics", "## Evidence table",
+                    "## Thematic synthesis"):
+        assert heading in analysis
+    assert "sensitivity: 0.65–0.8 across 3 studies" in analysis
+
+    assert result.decision == "expand_search"
+    gaps = json.loads((run_dir / "coverage_gaps.json").read_text())
+    assert gaps["gaps"][0]["suggested_queries"] == ["wearable seizure forecasting"]
+    assert "EXPAND_SEARCH" in (run_dir / "stage-15" / "decision.md").read_text()
+
+
+def test_search_strategy_adds_coverage_gap_queries(run_dir: Path, review_config: RCConfig) -> None:
+    from researchclaw.pipeline.stage_impls._literature import _execute_search_strategy
+
+    (run_dir / "coverage_gaps.json").write_text(json.dumps(
+        {"gaps": [{"suggested_queries": ["wearable seizure forecasting"]}]}
+    ))
+    d = run_dir / "stage-03"
+    d.mkdir()
+    _execute_search_strategy(d, run_dir, review_config, AdapterBundle(), llm=None)
+    queries = json.loads((d / "queries.json").read_text())["queries"]
+    assert queries[-1] == "wearable seizure forecasting"
+
+
+def test_execute_stage_14_review_contract_uses_cards_not_runs(
+    monkeypatch: pytest.MonkeyPatch, run_dir: Path, review_config: RCConfig
+) -> None:
+    from unittest.mock import MagicMock
+
+    from researchclaw.pipeline import executor as rc_executor
+
+    no_llm = MagicMock()
+    no_llm.config.base_url = ""
+    monkeypatch.setattr(rc_executor.LLMClient, "from_rc_config", lambda _c: no_llm)
+    _cards_fixture(run_dir)
+    (run_dir / "stage-06" / "cards").mkdir()
+    _write(run_dir, 9, "exp_plan.yaml", "review_protocol: {}\n")
+
+    result = rc_executor.execute_stage(
+        Stage.RESULT_ANALYSIS, run_dir=run_dir, run_id="r", config=review_config,
+        adapters=AdapterBundle(),
+    )
+    assert result.status == StageStatus.DONE, result.error
+    assert (run_dir / "stage-14" / "evidence_table.json").exists()
+
+
+def test_review_figures_skip_validation_plot_with_too_few_values(tmp_path: Path) -> None:
+    from researchclaw.review.figures import make_review_figures
+    from researchclaw.review.prisma import build_prisma_counts
+
+    rows = [{"year": 2020, "approach_category": "x",
+             "outcomes": [{"metric": "auc", "value": 0.9}]}]
+    counts = build_prisma_counts({"total_candidates": 3}, {"candidates": 3, "shortlisted": 1}, rows, [])
+    names = {p.name for p in make_review_figures(counts, rows, tmp_path)}
+    assert names == {"fig_prisma_flow.png", "fig_studies_per_year.png", "fig_studies_by_approach.png"}

@@ -80,6 +80,14 @@ def _execute_experiment_design(
     llm: LLMClient | None = None,
     prompts: PromptManager | None = None,
 ) -> StageResult:
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config):
+        from researchclaw.pipeline.stage_impls._review_stages import execute_review_protocol
+
+        return execute_review_protocol(
+            stage_dir, run_dir, config, adapters, llm=llm, prompts=prompts
+        )
     hypotheses = _read_prior_artifact(run_dir, "hypotheses.md") or ""
     preamble = _build_context_preamble(
         config, run_dir, include_goal=True, include_hypotheses=True

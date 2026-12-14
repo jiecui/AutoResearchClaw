@@ -40,6 +40,14 @@ def _execute_result_analysis(
     llm: LLMClient | None = None,
     prompts: PromptManager | None = None,
 ) -> StageResult:
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config):
+        from researchclaw.pipeline.stage_impls._review_stages import execute_review_evidence
+
+        return execute_review_evidence(
+            stage_dir, run_dir, config, adapters, llm=llm, prompts=prompts
+        )
     # --- Collect experiment data ---
     exp_data = _collect_experiment_results(
         run_dir,
@@ -1155,6 +1163,14 @@ def _execute_research_decision(
     llm: LLMClient | None = None,
     prompts: PromptManager | None = None,
 ) -> StageResult:
+    from researchclaw.pipeline._review import is_review_mode
+
+    if is_review_mode(config):
+        from researchclaw.pipeline.stage_impls._review_stages import execute_review_coverage
+
+        return execute_review_coverage(
+            stage_dir, run_dir, config, adapters, llm=llm, prompts=prompts
+        )
     # ----------------------------------------------------------------------
     # Agent-mode requirements gate (collider_agent / biology_agent / stat_agent).
     # When the manifest declares a `requirements:` list, audit the run via

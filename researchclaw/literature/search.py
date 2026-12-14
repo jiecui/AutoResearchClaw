@@ -350,12 +350,16 @@ def search_papers_multi_query(
     consensus_limit: int = 20,
     consensus_year_min: int = 0,
     consensus_filters: Mapping[str, Any] | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> list[Paper]:
     """Run multiple queries and return deduplicated union.
 
     Adds a delay between queries to respect rate limits. Consensus gets at
     most *consensus_max_queries* real API requests across all queries
     (earliest queries first); cached Consensus results do not count.
+
+    If *stats* is given it is filled with record counts per source before
+    and after deduplication (used for PRISMA reporting in review mode).
     """
     all_papers: list[Paper] = []
     consensus_budget = ConsensusBudget(remaining=max(0, consensus_max_queries))
@@ -388,6 +392,19 @@ def search_papers_multi_query(
 
     deduped = _deduplicate(all_papers)
     deduped.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
+    if stats is not None:
+        raw: dict[str, int] = {}
+        for p in all_papers:
+            raw[p.source] = raw.get(p.source, 0) + 1
+        kept: dict[str, int] = {}
+        for p in deduped:
+            kept[p.source] = kept.get(p.source, 0) + 1
+        stats.update({
+            "records_identified": len(all_papers),
+            "identified_by_source": raw,
+            "records_after_dedup": len(deduped),
+            "after_dedup_by_source": kept,
+        })
     return deduped
 
 
