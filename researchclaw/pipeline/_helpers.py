@@ -382,6 +382,28 @@ def _ensure_sandbox_deps(code: str, python_path: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _stage14_dirs_newest_first(run_dir: Path) -> list[Path]:
+    """Result-analysis (stage-14) dirs, newest first.
+
+    A REFINE/PIVOT rollback renames ``stage-14`` to ``stage-14_v{N}`` and
+    starts a fresh ``stage-14``, so the plain dir is the newest, then
+    ``_v{N}`` by descending N. (A reverse name sort gets this wrong:
+    ``stage-14_v2`` sorts after ``stage-14``.) Repair-cycle dirs
+    (``stage-14_repair_v*``) are not adopted results and are skipped.
+    """
+    dirs: list[tuple[int, Path]] = []
+    for d in run_dir.glob("stage-14*"):
+        if not d.is_dir():
+            continue
+        if d.name == "stage-14":
+            dirs.append((10**9, d))
+            continue
+        m = re.fullmatch(r"stage-14_v(\d+)", d.name)
+        if m:
+            dirs.append((int(m.group(1)), d))
+    return [d for _, d in sorted(dirs, key=lambda x: x[0], reverse=True)]
+
+
 def _read_best_analysis(run_dir: Path) -> str:
     """BUG-225: Read analysis.md from the best Stage 14 iteration.
 

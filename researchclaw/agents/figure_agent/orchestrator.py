@@ -457,6 +457,13 @@ class FigureOrchestrator(AgentOrchestrator):
                 "Phase A3: Rendering (iteration %d/%d)",
                 iteration + 1, self.max_iterations,
             )
+            # Drop images from earlier iterations first: a rewritten script
+            # that saves nothing must not inherit the old (possibly rejected)
+            # image and count as rendered.
+            for s in scripts:
+                stem = sanitize_figure_id(str(s.get("figure_id", "")))
+                for ext in (".png", ".pdf"):
+                    (output_dir / f"{stem}{ext}").unlink(missing_ok=True)
             render_result = self._renderer.execute({
                 "scripts": scripts,
                 "output_dir": str(output_dir),

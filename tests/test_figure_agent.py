@@ -823,6 +823,57 @@ class TestOrchestrator:
         assert (charts / "rejected" / "fig_fake.pdf").is_file()
         assert json.loads((tmp_path / "rejected_figures.json").read_text()) == ["fig_fake"]
 
+    def test_rewritten_script_that_saves_nothing_does_not_keep_old_image(self, tmp_path):
+        from researchclaw.agents.base import AgentStepResult
+        from researchclaw.agents.figure_agent.orchestrator import (
+            FigureAgentConfig, FigureOrchestrator,
+        )
+
+        charts = tmp_path / "charts"
+        charts.mkdir()
+        versions = iter([
+            "counts = [42, 31, 27]\nax.bar(range(3), counts)\nfig.savefig('x.png')\n",
+            "print('No experiment data available')\n",  # gave up: draws nothing
+        ])
+
+        def ok(**data):
+            return AgentStepResult(success=True, data=data)
+
+        class _Planner:
+            def execute(self, ctx):
+                return ok(figures=[{"figure_id": "fig_perf"}])
+
+        class _CodeGen:
+            def execute(self, ctx):
+                return ok(scripts=[{"figure_id": "fig_perf", "script": next(versions)}])
+
+        class _Renderer:
+            def execute(self, ctx):
+                out = []
+                for s in ctx["scripts"]:
+                    png = charts / f"{s['figure_id']}.png"
+                    if "savefig" in s["script"]:
+                        png.write_bytes(b"x")
+                    out.append({"figure_id": s["figure_id"], "success": png.is_file(),
+                                "output_path": str(png), "error": "no output"})
+                return ok(rendered=out)
+
+        orch = FigureOrchestrator(
+            _FakeLLM(json.dumps({"quality_score": 9, "issues": []})),
+            FigureAgentConfig(max_iterations=2),
+            stage_dir=tmp_path,
+        )
+        orch._planner, orch._codegen, orch._renderer = _Planner(), _CodeGen(), _Renderer()
+        orch._critic._check_rendered_image = lambda path: []
+
+        rendered = orch._run_code_pipeline(
+            code_figures=[{}], context={"experiment_results": {"auroc": 0.59}},
+            output_dir=charts,
+        )
+
+        assert not (charts / "fig_perf.png").exists()
+        assert not any(r.get("success") for r in rendered)
+
     def test_orchestrate_basic(self, tmp_path):
         from researchclaw.agents.figure_agent.orchestrator import (
             FigureAgentConfig, FigureOrchestrator,
@@ -1377,6 +1428,27 @@ class TestVectorPdf:
         ]
         assert (dest / "pipeline_overview_1.pdf").is_file()
         assert not (dest / "comparison_illustration_4.pdf").exists()
+
+    def test_export_copies_charts_from_newest_stage14_iteration(self, tmp_path):
+        from researchclaw.pipeline.stage_impls._review_publish import (
+            _copy_figure_agent_charts,
+        )
+
+        run = tmp_path / "run"
+        # After two rollbacks: stage-14 is newest, then _v2, then _v1.
+        for name, fig in [
+            ("stage-14_v1", "fig_old1"), ("stage-14_v2", "fig_old2"),
+            ("stage-14", "fig_newest"), ("stage-14_repair_v3", "fig_repair"),
+        ]:
+            d = run / name / "charts"
+            d.mkdir(parents=True)
+            (d / f"{fig}.png").write_bytes(_PNG_BYTES)
+        dest = tmp_path / "out"
+        dest.mkdir()
+
+        copied = _copy_figure_agent_charts(run, dest)
+
+        assert [p.name for p in copied] == ["fig_newest.png"]
 
 
 class TestDiagramRouting:

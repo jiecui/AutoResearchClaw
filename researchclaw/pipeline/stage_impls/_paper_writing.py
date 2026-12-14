@@ -17,6 +17,7 @@ from researchclaw.llm.client import LLMClient
 from researchclaw.pipeline._domain import _detect_domain, _is_ml_domain
 from researchclaw.pipeline._helpers import (
     StageResult,
+    _stage14_dirs_newest_first,
     _build_context_preamble,
     _chat_with_prompt,
     _collect_experiment_results,
@@ -1944,10 +1945,9 @@ def _execute_paper_draft(
     # FigureAgent renders 0 charts the list persists, and calling .get() on it
     # raises AttributeError.
     _fa_descriptions = ""
-    # BUG-178: Iterate in reverse order so we read the LATEST stage-14
-    # iteration's figure plan, matching Stage 22 which copies charts
-    # from the newest iteration.
-    for _s14_dir in sorted(run_dir.glob("stage-14*"), reverse=True):
+    # BUG-178: Read the LATEST stage-14 iteration's figure plan, matching
+    # Stage 22, which copies charts from the newest iteration.
+    for _s14_dir in _stage14_dirs_newest_first(run_dir):
         # Prefer the final plan (dict with figure_descriptions) if it exists
         for _fp_name in ("figure_plan_final.json", "figure_plan.json"):
             _fp_path = _s14_dir / _fp_name
@@ -1983,9 +1983,9 @@ def _execute_paper_draft(
         logger.info("Stage 17: Injected FigureAgent figure descriptions into paper draft prompt")
     else:
         # Fallback: scan for chart files from the LATEST stage-14 iteration
-        # BUG-178: Must use reverse order to match Stage 22 chart copy behavior
+        # BUG-178: Same iteration order as the Stage 22 chart copy
         _chart_files: list[str] = []
-        for _s14_dir in sorted(run_dir.glob("stage-14*"), reverse=True):
+        for _s14_dir in _stage14_dirs_newest_first(run_dir):
             _charts_path = _s14_dir / "charts"
             if _charts_path.is_dir():
                 _found = sorted(_charts_path.glob("*.png"))

@@ -30,6 +30,7 @@ from researchclaw.pipeline._helpers import (
     _read_best_analysis,
     _read_prior_artifact,
     _safe_json_loads,
+    _stage14_dirs_newest_first,
     _topic_constraint_block,  # noqa: F401
     _utcnow_iso,
     prefer_pdf_figures,
@@ -61,12 +62,15 @@ def _get_review_compiled_pdf():
 def _copy_figure_agent_charts(run_dir: Path, chart_dir: Path) -> list[Path]:
     """Copy the newest stage-14 FigureAgent figures into *chart_dir*.
 
+    Uses the newest stage-14 iteration (not a reverse name sort, which
+    picks ``stage-14_v2`` over the newer ``stage-14``), matching Stage 17.
+
     Copies every PNG (code charts, Graphviz diagrams, image-model figures),
     plus its vector PDF twin when one exists. Returns the copied PNG paths.
     """
     import shutil
 
-    for fa_dir in sorted(run_dir.glob("stage-14*/charts"), reverse=True):
+    for fa_dir in (d / "charts" for d in _stage14_dirs_newest_first(run_dir)):
         pngs = sorted(fa_dir.glob("*.png"))
         if not pngs:
             continue
