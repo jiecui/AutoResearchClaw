@@ -235,6 +235,7 @@ def execute_review_evidence(
     stage_dir: Path, run_dir: Path, config: RCConfig, adapters: AdapterBundle,
     *, llm: LLMClient | None = None, prompts: PromptManager | None = None,
 ) -> StageResult:
+    from researchclaw.review.evidence import ground_text, is_grounded, source_numbers
     from researchclaw.review.figures import make_review_figures
     from researchclaw.review.prisma import build_prisma_counts, prisma_markdown
     from researchclaw.review.summary import (
@@ -276,12 +277,29 @@ def execute_review_evidence(
             excluded.append({**base, "exclusion_reason": str(row.get("exclusion_reason") or "not eligible")})
             continue
         entry = {**base}
+        # Only the paper's own text (title, abstract, retrieved evidence
+        # snippet) can vouch for a number; values the LLM wrote that are not
+        # in it are dropped and recorded.
+        source = source_numbers(" ".join(
+            str(paper.get(k) or "") for k in ("title", "abstract", "evidence")
+        ))
+        ungrounded_numbers: list[str] = []
         for key in ("theme", "approach_category", "study_design", "data_population",
                     "validation", "validation_level", "appraisal"):
-            entry[key] = row.get(key) or card.get(key, "")
-        entry["outcomes"] = _numeric_outcomes(row.get("outcomes") or card.get("outcomes"))
-        if card.get("evidence"):
-            entry["evidence"] = card["evidence"]
+            value = row.get(key) or card.get(key, "")
+            if isinstance(value, str):
+                value, dropped = ground_text(value, source)
+                ungrounded_numbers.extend(dropped)
+            entry[key] = value
+        outcomes = _numeric_outcomes(row.get("outcomes") or card.get("outcomes"))
+        entry["outcomes"] = [o for o in outcomes if is_grounded(o["value"], source)]
+        ungrounded = [o for o in outcomes if not is_grounded(o["value"], source)]
+        if ungrounded:
+            entry["ungrounded_outcomes"] = ungrounded
+        if ungrounded_numbers:
+            entry["ungrounded_numbers"] = ungrounded_numbers
+        if paper.get("evidence"):
+            entry["evidence"] = paper["evidence"]
         if row.get("eligibility_not_assessed"):
             entry["eligibility_not_assessed"] = True
         included.append(entry)
@@ -303,6 +321,21 @@ def execute_review_evidence(
     (stage_dir / "prisma_counts.json").write_text(json.dumps(prisma, indent=2), encoding="utf-8")
     (stage_dir / "evidence_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     figures = make_review_figures(prisma, included, stage_dir / "charts")
+    n_dropped = sum(len(r.get("ungrounded_outcomes") or []) for r in included)
+    n_kept = sum(len(r.get("outcomes") or []) for r in included)
+    n_text = sum(len(r.get("ungrounded_numbers") or []) for r in included)
+    (stage_dir / "grounding_report.json").write_text(json.dumps({
+        "outcomes_kept": n_kept,
+        "outcomes_dropped": n_dropped,
+        "text_numbers_dropped": n_text,
+        "studies_with_drops": [
+            {"cite_key": r.get("cite_key"),
+             "ungrounded_outcomes": r.get("ungrounded_outcomes", []),
+             "ungrounded_numbers": r.get("ungrounded_numbers", [])}
+            for r in included
+            if r.get("ungrounded_outcomes") or r.get("ungrounded_numbers")
+        ],
+    }, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
     synthesis = ""
     questions = _read_prior_artifact(run_dir, "review_questions.md") or ""
@@ -326,8 +359,10 @@ def execute_review_evidence(
     ])) + "\n"
     (stage_dir / "analysis.md").write_text(analysis, encoding="utf-8")
     logger.info(
-        "Stage 14 (review): %d included, %d excluded, %d figures",
-        len(included), len(excluded), len(figures),
+        "Stage 14 (review): %d included, %d excluded, %d figures; outcomes "
+        "grounded in source text: %d kept, %d dropped; %d ungrounded numbers "
+        "removed from text fields",
+        len(included), len(excluded), len(figures), n_kept, n_dropped, n_text,
     )
     if not included:
         return StageResult(
@@ -341,7 +376,8 @@ def execute_review_evidence(
         stage=Stage.RESULT_ANALYSIS,
         status=StageStatus.DONE,
         artifacts=("analysis.md", "evidence_table.json", "evidence_table.md",
-                   "prisma_counts.json", "evidence_summary.json", "charts/"),
+                   "prisma_counts.json", "evidence_summary.json",
+                   "grounding_report.json", "charts/"),
         evidence_refs=("stage-14/evidence_table.json", "stage-14/prisma_counts.json"),
     )
 

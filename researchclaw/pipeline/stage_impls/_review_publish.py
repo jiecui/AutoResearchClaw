@@ -549,18 +549,10 @@ def _execute_quality_gate(
     if _review:
         _exp_failed = False
         _exp_summary = {}
-        from researchclaw.review.evidence import (
-            check_table_numbers,
-            evidence_values,
-            load_evidence_rows,
-        )
+        from researchclaw.review.evidence import check_paper_numbers
 
-        _ev_rows = load_evidence_rows(
-            _read_prior_artifact(run_dir, "evidence_table.json")
-        )
-        _lit_check = check_table_numbers(
-            revised, evidence_values(_ev_rows)
-        ).to_dict()
+        _ev_rows, _known = _review_known_values(run_dir)
+        _lit_check = check_paper_numbers(revised, _known).to_dict()
         _lit_check["evidence_rows"] = len(_ev_rows)
 
     if _judge_llm is not None:
@@ -597,10 +589,12 @@ def _execute_quality_gate(
         if _lit_check is not None:
             _exp_context = (
                 "\n\nLiterature-number check (numbers in the paper's tables "
-                "compared with the review's evidence table):\n"
+                "and prose compared with the review's evidence table, PRISMA "
+                "counts and study counts):\n"
                 + json.dumps(_lit_check, indent=2)[:3000]
                 + "\nNumbers not found in the evidence table may be misquoted "
-                "or unsupported; penalize them in proportion.\n"
+                "or unsupported; penalize them in proportion. They will be "
+                "replaced with a 'not verified' marker at export.\n"
             )
 
         _overlay = _get_evolution_overlay(run_dir, "quality_gate")
@@ -860,6 +854,25 @@ Generated: {_utcnow_iso()}
         status=StageStatus.DONE,
         artifacts=("archive.md", "bundle_index.json"),
         evidence_refs=("stage-21/archive.md", "stage-21/bundle_index.json"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# _review_known_values helper (review mode)
+# ---------------------------------------------------------------------------
+
+
+def _review_known_values(run_dir: Path) -> tuple[list[dict[str, Any]], set[float]]:
+    """Evidence rows and every number a review paper may print."""
+    from researchclaw.review.evidence import load_evidence_rows, review_known_values
+
+    rows = load_evidence_rows(_read_prior_artifact(run_dir, "evidence_table.json"))
+    prisma = _safe_json_loads(_read_prior_artifact(run_dir, "prisma_counts.json") or "", {})
+    summary = _safe_json_loads(_read_prior_artifact(run_dir, "evidence_summary.json") or "", {})
+    return rows, review_known_values(
+        rows,
+        prisma if isinstance(prisma, dict) else {},
+        summary if isinstance(summary, dict) else {},
     )
 
 
@@ -1666,13 +1679,15 @@ def _execute_export_publish(
 
     _review22 = _is_review22(config)
     if _review22:
-        _san_report = {
-            "sanitized": False,
-            "reason": "review mode: numbers come from the literature "
-            "(checked against the evidence table at Stage 20)",
-            "tables_processed": 0,
-            "numbers_replaced": 0,
-        }
+        # Numbers come from the literature: keep those traceable to the
+        # evidence table, PRISMA or study counts; mark the rest unverified.
+        from researchclaw.review.evidence import sanitize_paper_numbers
+
+        _, _known22 = _review_known_values(run_dir)
+        final_paper, _san_report = sanitize_paper_numbers(final_paper, _known22)
+        (stage_dir / "review_number_sanitization.json").write_text(
+            json.dumps(_san_report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
     else:
         final_paper, _san_report = _sanitize_fabricated_data(
             final_paper, run_dir

@@ -419,15 +419,23 @@ def _cards_fixture(run_dir: Path) -> None:
         {"card_id": "card-1", "paper_id": "p1", "cite_key": "cook2013", "title": "Prospective iEEG advisory",
          "outcomes": [{"metric": "sensitivity", "value": 0.65}]},
         {"card_id": "card-2", "paper_id": "p2", "cite_key": "kuhl2018", "title": "Deep learning forecasting",
-         "outcomes": [{"metric": "sensitivity", "value": 0.75}]},
+         "data_population": "Melbourne cohort of 15 patients",
+         "outcomes": [{"metric": "sensitivity", "value": 0.75},
+                      {"metric": "specificity", "value": 0.93}]},
         {"card_id": "card-3", "paper_id": "p3", "cite_key": "baud2018", "title": "Multiday cycles",
          "outcomes": [{"metric": "Sensitivity", "value": "0.8"}]},
         {"card_id": "card-4", "paper_id": "p4", "cite_key": "off2020", "title": "Seizure detection only"},
         {"card_id": "card-5", "paper_id": "p5", "cite_key": "tpl2021", "title": "Unparsed", "is_template": True},
     ]
     _write(run_dir, 6, "cards.json", json.dumps({"cards": cards}))
+    abstracts = {
+        "p1": "A prospective advisory system reached 65% sensitivity.",
+        "p2": "Deep learning on 12 patients forecast seizures with sensitivity 0.75.",
+        "p3": "Multiday cycles gave a sensitivity of 0.8.",
+    }
     _write(run_dir, 5, "shortlist.jsonl", "\n".join(
-        json.dumps({"paper_id": f"p{i}", "year": 2010 + i, "source": "openalex"}) for i in range(1, 6)
+        json.dumps({"paper_id": f"p{i}", "year": 2010 + i, "source": "openalex",
+                    "abstract": abstracts.get(f"p{i}", "")}) for i in range(1, 6)
     ))
     _write(run_dir, 4, "search_meta.json", json.dumps({
         "total_candidates": 60, "records_identified": 80, "records_after_dedup": 55,
@@ -514,6 +522,14 @@ def test_review_stages_8_to_15_produce_review_artifacts(
     assert [s["cite_key"] for s in table["studies"]] == ["cook2013", "kuhl2018", "baud2018"]
     assert table["studies"][0]["year"] == 2011  # from the shortlist, not the LLM
     assert table["studies"][2]["outcomes"] == [{"metric": "Sensitivity", "value": 0.8, "unit": ""}]
+    # Values not in the paper's own abstract are dropped and recorded.
+    kuhl = table["studies"][1]
+    assert [o["metric"] for o in kuhl["outcomes"]] == ["sensitivity"]
+    assert kuhl["ungrounded_outcomes"] == [{"metric": "specificity", "value": 0.93, "unit": ""}]
+    assert kuhl["data_population"] == "Melbourne cohort of n.r. patients"
+    assert kuhl["ungrounded_numbers"] == ["15"]
+    grounding = json.loads((s14 / "grounding_report.json").read_text())
+    assert grounding["outcomes_kept"] == 3 and grounding["outcomes_dropped"] == 1
     reasons = {e["cite_key"]: e["exclusion_reason"] for e in table["excluded"]}
     assert reasons == {"off2020": "detection, not forecasting", "tpl2021": "no extractable information"}
 
@@ -770,7 +786,8 @@ def test_review_pipeline_end_to_end(
             kw["stats"].update({"records_identified": 40, "identified_by_source": {"openalex": 40},
                                 "records_after_dedup": 24})
         return [Paper(paper_id=f"oa-{i}", title=f"Seizure forecasting study {i}", year=2000 + i,
-                      abstract="Seizure forecasting from EEG.", authors=(Author(f"Author{i} Smith"),),
+                      abstract="Seizure forecasting from EEG; sensitivity 0.6, 0.61, 0.62, 0.63 or 0.64.",
+                      authors=(Author(f"Author{i} Smith"),),
                       venue="Epilepsia", citation_count=10 + i, doi=f"10.1/{i}", source="openalex")
                 for i in range(24)]
 
@@ -816,3 +833,69 @@ def test_review_pipeline_end_to_end(
         "fig_performance_by_validation.png", "## Conclusion")]
     assert order == sorted(order)
     assert not (run / "stage-22" / "charts" / "framework_diagram_prompt.md").exists()
+    sanitization = json.loads((run / "stage-22" / "review_number_sanitization.json").read_text())
+    assert sanitization["mode"] == "review"
+
+
+# ── Number grounding and paper-wide number check ──────────────────────────
+
+
+def test_grounding_matches_source_text_forms() -> None:
+    from researchclaw.review.evidence import is_grounded, source_numbers
+
+    src = source_numbers("Sensitivity was 85%, AUC of 0.91. We studied 1,204 seizures.")
+    assert is_grounded(0.85, src)  # fraction vs percent
+    assert is_grounded(0.91, src)  # number at sentence end
+    assert is_grounded(1204, src)  # thousands separator
+    assert not is_grounded(0.93, src)
+    assert not is_grounded(86, src)  # whole numbers must match exactly
+
+
+PROSE_PAPER = """# Review
+## Results
+Of 120 records, 12 studies were included [cook2013; kuhl2018] (Figure 3, Section 4.1).
+Cook et al. reported 65.5% sensitivity, while one model reached an AUC of 0.97 in 40 patients.
+Features used 0.5-4 Hz bands with 95% CI reporting since 2015.
+| Study | Sensitivity | FPR/h |
+|---|---|---|
+| cook2013 | 0.655 | 0.33 |
+## References
+1. Cook MJ. Lancet Neurol 2013;12:563-571. 0.99
+"""
+
+
+def test_paper_number_check_covers_prose_and_skips_noise() -> None:
+    from researchclaw.review.evidence import check_paper_numbers
+
+    known = {0.655, 120.0, 12.0}
+    check = check_paper_numbers(PROSE_PAPER, known)
+    unmatched = {(u["value"], u["where"]) for u in check.unmatched}
+    # Years, figure/section numbers, citations, Hz bands, the CI level and
+    # the References section are not checked.
+    assert unmatched == {("0.97", "prose"), ("40", "prose"), ("0.33", "table")}
+    assert check.matched == 4  # 120, 12, 65.5%, 0.655
+
+
+def test_sanitize_paper_numbers_marks_unverified_values() -> None:
+    from researchclaw.review.evidence import sanitize_paper_numbers
+
+    out, report = sanitize_paper_numbers(PROSE_PAPER, {0.655, 120.0, 12.0})
+    assert "an AUC of [value not verified] in [value not verified] patients" in out
+    assert "| cook2013 | 0.655 | --- |" in out
+    assert "65.5% sensitivity" in out and "2013;12:563-571. 0.99" in out
+    assert report["numbers_replaced"] == 3 and report["numbers_kept"] == 4
+    assert {r["value"] for r in report["replacements"]} == {"0.97", "40", "0.33"}
+
+
+def test_review_known_values_include_counts_and_shares() -> None:
+    from researchclaw.review.evidence import review_known_values
+
+    rows = [{"cite_key": "a", "doi": "10.1016/j.x.2019.04", "card_id": "card-77",
+             "outcomes": [{"metric": "auc", "value": 0.8}], "ungrounded_outcomes": [{"value": 0.99}]}]
+    known = review_known_values(
+        rows,
+        {"identification": {"records_identified": 300}, "included": {"studies": 8}},
+        {"n_studies": 8, "by_category": {"deep learning": 3}, "metrics": {}},
+    )
+    assert {0.8, 300.0, 8.0, 3.0, 37.5, 38} <= known  # 3/8 studies = 37.5%
+    assert not {0.99, 77.0, 10.1016} & known  # rejected values and identifiers
