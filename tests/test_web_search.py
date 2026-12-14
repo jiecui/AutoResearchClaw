@@ -88,6 +88,11 @@ class TestDDGParsing:
 
 
 class TestWebSearchClient:
+    @pytest.fixture(autouse=True)
+    def _no_tavily_key_from_env(self, monkeypatch):
+        """Tests pass api_key explicitly; a real key in the env must not leak in."""
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+
     @patch("researchclaw.web.search.urlopen")
     def test_search_ddg_fallback_no_api_key(self, mock_urlopen):
         """When no API key is set, uses DuckDuckGo fallback."""

@@ -24,12 +24,35 @@ from researchclaw.pipeline.stages import (
     Stage,
     StageStatus,
 )
+from researchclaw.pipeline._review import (
+    REVIEW_DECISION_ROLLBACK,
+    REVIEW_SKIPPED_STAGES,
+    is_review_mode,
+)
+
+_REVIEW_SKIP_DECISION = "skipped_review_mode"
 
 
 def _utcnow_iso() -> str:
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _skip_stage_for_review(stage: Stage, run_dir: Path, run_id: str) -> StageResult:
+    """Record an experiment stage as skipped because the run is a review."""
+    from researchclaw.pipeline._helpers import _write_stage_meta
+
+    stage_dir = run_dir / f"stage-{int(stage):02d}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    result = StageResult(
+        stage=stage,
+        status=StageStatus.DONE,
+        artifacts=(),
+        decision=_REVIEW_SKIP_DECISION,
+    )
+    _write_stage_meta(stage_dir, stage, run_id, result)
+    return result
 
 
 def _should_start(stage: Stage, from_stage: Stage, started: bool) -> bool:
@@ -480,6 +503,8 @@ def execute_pipeline(
 
     cost_budget = getattr(config.experiment.cli_agent, "max_budget_usd", 0.0) or 0.0
 
+    review_mode = is_review_mode(config)
+
     for stage in STAGE_SEQUENCE:
         started = _should_start(stage, from_stage, started)
         if not started:
@@ -521,19 +546,22 @@ def execute_pipeline(
         # iteration's data, because the post-recursion promotion at line
         # ~547 runs only after the recursive call—i.e. after the paper
         # has already been written.
-        if stage == Stage.PAPER_OUTLINE:
+        if stage == Stage.PAPER_OUTLINE and not review_mode:
             _promote_best_stage14(run_dir, config)
 
         t0 = _time.monotonic()
 
-        result = execute_stage(
-            stage,
-            run_dir=run_dir,
-            run_id=run_id,
-            config=config,
-            adapters=adapters,
-            auto_approve_gates=auto_approve_gates,
-        )
+        if review_mode and stage in REVIEW_SKIPPED_STAGES:
+            result = _skip_stage_for_review(stage, run_dir, run_id)
+        else:
+            result = execute_stage(
+                stage,
+                run_dir=run_dir,
+                run_id=run_id,
+                config=config,
+                adapters=adapters,
+                auto_approve_gates=auto_approve_gates,
+            )
         elapsed = _time.monotonic() - t0
 
         # ── Event log: stage end ──
@@ -549,7 +577,7 @@ def execute_pipeline(
                 pass
 
         # ── ExperimentSpec: generate after design, validate after analysis ──
-        if stage == Stage.EXPERIMENT_DESIGN and result.status == StageStatus.DONE:
+        if stage == Stage.EXPERIMENT_DESIGN and result.status == StageStatus.DONE and not review_mode:
             try:
                 from researchclaw.pipeline.experiment_spec import ExperimentSpec, MetricDef, generate_spec
                 spec_text = generate_spec(config.research.topic, "")
@@ -559,7 +587,7 @@ def execute_pipeline(
             except Exception:
                 logger.debug("Experiment spec generation skipped")
 
-        if stage == Stage.RESULT_ANALYSIS and result.status == StageStatus.DONE:
+        if stage == Stage.RESULT_ANALYSIS and result.status == StageStatus.DONE and not review_mode:
             try:
                 from researchclaw.pipeline.experiment_spec import parse_spec, validate_results_against_spec
                 spec_path = run_dir / "stage-09" / "experiment_spec.md"
@@ -624,7 +652,9 @@ def execute_pipeline(
 
         if result.status == StageStatus.DONE:
             arts = ", ".join(result.artifacts) if result.artifacts else "none"
-            if result.decision == "degraded":
+            if result.decision == _REVIEW_SKIP_DECISION:
+                print(f"{prefix} {stage.name} — skipped (review mode)")
+            elif result.decision == "degraded":
                 print(
                     f"{prefix} {stage.name} — DEGRADED ({elapsed:.1f}s) "
                     f"— continuing with sanitization → {arts}"
@@ -641,7 +671,11 @@ def execute_pipeline(
             print(f"{prefix} {stage.name} -- PAUSED ({elapsed:.1f}s) -- {err}")
         results.append(result)
 
-        if kb_root is not None and result.status == StageStatus.DONE:
+        if (
+            kb_root is not None
+            and result.status == StageStatus.DONE
+            and result.decision != _REVIEW_SKIP_DECISION
+        ):
             try:
                 stage_dir = run_dir / f"stage-{int(stage):02d}"
                 write_stage_to_kb(
@@ -664,6 +698,7 @@ def execute_pipeline(
         if (
             stage == Stage.RESULT_ANALYSIS
             and result.status == StageStatus.DONE
+            and not review_mode
             and config.experiment.repair.enabled
             # Agent-based sandboxes (collider_agent / biology_agent / stat_agent)
             # write a canonical results.json atomically in stage 12.  Stage-14
@@ -690,9 +725,51 @@ def execute_pipeline(
         if result.status == StageStatus.DONE:
             _write_heartbeat(run_dir, stage, run_id)
 
+        # --- Review mode: Stage 15 coverage check may expand the search ---
+        if (
+            review_mode
+            and stage == Stage.RESEARCH_DECISION
+            and result.status == StageStatus.DONE
+            and result.decision in REVIEW_DECISION_ROLLBACK
+        ):
+            rollbacks_done = _read_pivot_count(run_dir)
+            if rollbacks_done < config.review.max_rollbacks:
+                rollback_target = REVIEW_DECISION_ROLLBACK[result.decision]
+                _record_decision_history(
+                    run_dir, result.decision, rollback_target, rollbacks_done + 1
+                )
+                print(
+                    f"[{run_id}] Coverage check: EXPAND_SEARCH → rollback to "
+                    f"{rollback_target.name} "
+                    f"(attempt {rollbacks_done + 1}/{config.review.max_rollbacks})"
+                )
+                _version_rollback_stages(run_dir, rollback_target, rollbacks_done + 1)
+                results.extend(
+                    execute_pipeline(
+                        run_dir=run_dir,
+                        run_id=run_id,
+                        config=config,
+                        adapters=adapters,
+                        from_stage=rollback_target,
+                        to_stage=to_stage,
+                        auto_approve_gates=auto_approve_gates,
+                        stop_on_gate=stop_on_gate,
+                        skip_noncritical=skip_noncritical,
+                        kb_root=kb_root,
+                        cancel_event=cancel_event,
+                    )
+                )
+                break
+            print(
+                f"[{run_id}] Coverage check asked for more literature, but the "
+                f"review.max_rollbacks limit ({config.review.max_rollbacks}) is "
+                "reached — proceeding; the gaps go into the paper's limitations"
+            )
+
         # --- PIVOT/REFINE decision handling ---
         if (
-            stage == Stage.RESEARCH_DECISION
+            not review_mode
+            and stage == Stage.RESEARCH_DECISION
             and result.status == StageStatus.DONE
             and result.decision in DECISION_ROLLBACK
         ):

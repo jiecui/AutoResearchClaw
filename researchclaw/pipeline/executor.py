@@ -612,19 +612,20 @@ def execute_stage(
     _t_health_start = _time.monotonic()
     contract: StageContract = CONTRACTS[stage]
 
-    if contract.input_files:
-        for input_file in contract.input_files:
-            found = _read_prior_artifact(run_dir, input_file)
-            if found is None:
-                result = StageResult(
-                    stage=stage,
-                    status=StageStatus.FAILED,
-                    artifacts=(),
-                    error=f"Missing input: {input_file} (required by {stage.name})",
-                    decision="retry",
-                )
-                _write_stage_meta(stage_dir, stage, run_id, result)
-                return result
+    from researchclaw.pipeline._review import stage_input_files
+
+    for input_file in stage_input_files(stage, tuple(contract.input_files or ()), config):
+        found = _read_prior_artifact(run_dir, input_file)
+        if found is None:
+            result = StageResult(
+                stage=stage,
+                status=StageStatus.FAILED,
+                artifacts=(),
+                error=f"Missing input: {input_file} (required by {stage.name})",
+                decision="retry",
+            )
+            _write_stage_meta(stage_dir, stage, run_id, result)
+            return result
 
     bridge = config.openclaw_bridge
     if bridge.use_message and config.notifications.on_stage_start:

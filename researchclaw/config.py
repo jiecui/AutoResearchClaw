@@ -94,6 +94,7 @@ KB_SUBDIRS = (
     "reviews",
 )
 PROJECT_MODES = {"docs-first", "semi-auto", "full-auto"}
+PAPER_TYPES = {"research", "review"}
 KB_BACKENDS = {"markdown", "obsidian"}
 EXPERIMENT_MODES = {
     "simulated",
@@ -134,6 +135,19 @@ class ProjectConfig:
     name: str
     mode: str = "docs-first"
     profile: str = ""  # empty = auto-detect; non-empty forces domain profile by id
+    # "research" = empirical paper with experiments (default);
+    # "review" = literature review: stages 10-13 skipped, 8/9/14/15 repurposed.
+    paper_type: str = "research"
+
+
+@dataclass(frozen=True)
+class ReviewConfig:
+    """Settings used only when ``project.paper_type == "review"``."""
+
+    max_shortlist: int = 60  # papers kept after title/abstract screening
+    screen_batch_size: int = 50  # candidates per screening LLM call
+    card_batch_size: int = 8  # papers per knowledge-card LLM call (both modes)
+    max_rollbacks: int = 1  # Stage 15 expand_search -> Stage 3 at most this often
 
 
 @dataclass(frozen=True)
@@ -928,6 +942,7 @@ class RCConfig:
     security: SecurityConfig = field(default_factory=SecurityConfig)
     experiment: ExperimentConfig = field(default_factory=ExperimentConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    review: ReviewConfig = field(default_factory=ReviewConfig)
     prompts: PromptsConfig = field(default_factory=PromptsConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     metaclaw_bridge: MetaClawBridgeConfig = field(default_factory=MetaClawBridgeConfig)
@@ -1004,6 +1019,9 @@ class RCConfig:
                 name=project["name"],
                 mode=project.get("mode", "docs-first"),
                 profile=str(project.get("profile", "") or ""),
+                paper_type=str(project.get("paper_type", "research") or "research")
+                .strip()
+                .lower(),
             ),
             research=ResearchConfig(
                 topic=research["topic"],
@@ -1051,10 +1069,17 @@ class RCConfig:
             ),
             experiment=_parse_experiment_config(experiment),
             export=ExportConfig(
-                target_conference=export.get("target_conference", "neurips_2025"),
+                # Reviews default to a generic journal article, not NeurIPS.
+                target_conference=export.get(
+                    "target_conference",
+                    "article"
+                    if str(project.get("paper_type", "")).strip().lower() == "review"
+                    else "neurips_2025",
+                ),
                 authors=export.get("authors", "Anonymous"),
                 bib_file=export.get("bib_file", "references"),
             ),
+            review=_parse_review_config(data.get("review") or {}),
             prompts=PromptsConfig(
                 custom_file=prompts.get("custom_file", ""),
                 extra_prompts=tuple(
@@ -1172,6 +1197,13 @@ def validate_config(
     project_mode = _get_by_path(data, "project.mode")
     if not _is_blank(project_mode) and project_mode not in PROJECT_MODES:
         errors.append(f"Invalid project.mode: {project_mode}")
+
+    paper_type = _get_by_path(data, "project.paper_type")
+    if not _is_blank(paper_type) and str(paper_type).strip().lower() not in PAPER_TYPES:
+        errors.append(
+            f"Invalid project.paper_type: {paper_type} "
+            f"(expected one of: {', '.join(sorted(PAPER_TYPES))})"
+        )
 
     kb_backend = _get_by_path(data, "knowledge_base.backend")
     if not _is_blank(kb_backend) and kb_backend not in KB_BACKENDS:
@@ -1338,6 +1370,25 @@ def _parse_literature_search_config(data: dict[str, Any]) -> LiteratureSearchCon
             data.get("consensus_exclude_preprints", False)
         ),
         consensus_human=bool(data.get("consensus_human", False)),
+    )
+
+
+def _parse_review_config(data: dict[str, Any]) -> ReviewConfig:
+    if not data:
+        return ReviewConfig()
+    return ReviewConfig(
+        max_shortlist=max(
+            1, _safe_int(data.get("max_shortlist"), ReviewConfig.max_shortlist)
+        ),
+        screen_batch_size=max(
+            5, _safe_int(data.get("screen_batch_size"), ReviewConfig.screen_batch_size)
+        ),
+        card_batch_size=max(
+            1, _safe_int(data.get("card_batch_size"), ReviewConfig.card_batch_size)
+        ),
+        max_rollbacks=max(
+            0, _safe_int(data.get("max_rollbacks"), ReviewConfig.max_rollbacks)
+        ),
     )
 
 

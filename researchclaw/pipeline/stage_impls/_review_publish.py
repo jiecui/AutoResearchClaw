@@ -529,6 +529,30 @@ def _execute_quality_gate(
         if _best_richness > 0:
             _exp_failed = False
 
+    # Review mode: there is no experiment. The ground truth is the Stage 14
+    # evidence table, so the experiment-failure cap / zero-value block do not
+    # apply; numbers in the paper's tables are checked against the table.
+    from researchclaw.pipeline._review import is_review_mode
+
+    _review = is_review_mode(config)
+    _lit_check: dict[str, Any] | None = None
+    if _review:
+        _exp_failed = False
+        _exp_summary = {}
+        from researchclaw.review.evidence import (
+            check_table_numbers,
+            evidence_values,
+            load_evidence_rows,
+        )
+
+        _ev_rows = load_evidence_rows(
+            _read_prior_artifact(run_dir, "evidence_table.json")
+        )
+        _lit_check = check_table_numbers(
+            revised, evidence_values(_ev_rows)
+        ).to_dict()
+        _lit_check["evidence_rows"] = len(_ev_rows)
+
     if _judge_llm is not None:
         _pm = prompts or PromptManager()
         # IMP-33: Evaluate the full paper instead of truncating to 12K chars.
@@ -559,6 +583,14 @@ def _execute_quality_gate(
                 + "\n\nCross-check: If the experiment status is 'failed' with "
                 "empty metrics, any numerical results in tables constitute "
                 "fabrication. Penalize severely.\n"
+            )
+        if _lit_check is not None:
+            _exp_context = (
+                "\n\nLiterature-number check (numbers in the paper's tables "
+                "compared with the review's evidence table):\n"
+                + json.dumps(_lit_check, indent=2)[:3000]
+                + "\nNumbers not found in the evidence table may be misquoted "
+                "or unsupported; penalize them in proportion.\n"
             )
 
         _overlay = _get_evolution_overlay(run_dir, "quality_gate")
@@ -593,6 +625,13 @@ def _execute_quality_gate(
             )
     if report is None:
         report = _default_quality_report(config.research.quality_threshold)
+    if _lit_check is not None:
+        report["literature_number_check"] = _lit_check
+        if _lit_check.get("unmatched_count"):
+            report.setdefault("weaknesses", []).append(
+                f"{_lit_check['unmatched_count']} number(s) in tables could not "
+                "be traced to the evidence table (see literature_number_check)."
+            )
     report.setdefault("generated", _utcnow_iso())
     (stage_dir / "quality_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
@@ -1583,10 +1622,25 @@ def _execute_export_publish(
         final_paper, encoding="utf-8"
     )
 
-    # Sanitize unverified data in tables — always-on, not just degraded mode
-    final_paper, _san_report = _sanitize_fabricated_data(
-        final_paper, run_dir
-    )
+    # Sanitize unverified data in tables — always-on, not just degraded mode.
+    # Review papers report numbers from the literature, not from an
+    # experiment, so experiment-based sanitizing would erase real values;
+    # Stage 20 checks them against the evidence table instead.
+    from researchclaw.pipeline._review import is_review_mode as _is_review22
+
+    _review22 = _is_review22(config)
+    if _review22:
+        _san_report = {
+            "sanitized": False,
+            "reason": "review mode: numbers come from the literature "
+            "(checked against the evidence table at Stage 20)",
+            "tables_processed": 0,
+            "numbers_replaced": 0,
+        }
+    else:
+        final_paper, _san_report = _sanitize_fabricated_data(
+            final_paper, run_dir
+        )
     (stage_dir / "sanitization_report.json").write_text(
         json.dumps(_san_report, indent=2), encoding="utf-8"
     )
@@ -1808,7 +1862,8 @@ def _execute_export_publish(
     _fab_flags_text = _read_prior_artifact(run_dir, "fabrication_flags.json") or ""
     _fab_flags = _safe_json_loads(_fab_flags_text, {}) if _fab_flags_text else {}
     if (
-        isinstance(_fab_flags, dict)
+        not _review22
+        and isinstance(_fab_flags, dict)
         and _fab_flags.get("fabrication_suspected")
         and _san_report.get("numbers_replaced", 0) == 0  # Phase 1 didn't run/replace
     ):
@@ -2240,7 +2295,7 @@ def _execute_export_publish(
                 metric_direction=config.experiment.metric_direction,
                 best_only=True,
             )
-            if _vr22.values:
+            if _vr22.values and not _review22:
                 _vresult = _verify_paper(tex_content, _vr22)
                 (stage_dir / "paper_verification.json").write_text(
                     json.dumps({
