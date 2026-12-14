@@ -469,23 +469,28 @@ _OPENALEX_TIMEOUT = 15
 _OPENALEX_EMAIL = "researchclaw@users.noreply.github.com"
 
 
-def verify_by_openalex(title: str) -> CitationResult | None:
+def verify_by_openalex(
+    title: str, *, email: str = "", api_key: str = ""
+) -> CitationResult | None:
     """Verify a paper via OpenAlex API (10K+ calls/day vs S2's ~1 req/s).
 
     Returns *None* only on network failure (allows fallthrough to S2).
     """
-    params = urllib.parse.urlencode({
+    email = email or _OPENALEX_EMAIL
+    query = {
         "filter": "title.search:" + title.replace(",", " ").replace(":", " "),
         "per_page": "5",
-        "mailto": _OPENALEX_EMAIL,
-    })
-    url = f"{_OPENALEX_API}?{params}"
+        "mailto": email,
+    }
+    if api_key:
+        query["api_key"] = api_key
+    url = f"{_OPENALEX_API}?{urllib.parse.urlencode(query)}"
 
     try:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": f"ResearchClaw/0.1 (mailto:{_OPENALEX_EMAIL})",
+                "User-Agent": f"ResearchClaw/0.1 (mailto:{email})",
                 "Accept": "application/json",
             },
         )
@@ -596,6 +601,8 @@ def verify_by_title_search(
     title: str,
     *,
     s2_api_key: str = "",
+    openalex_email: str = "",
+    openalex_api_key: str = "",
 ) -> CitationResult | None:
     """Search for a paper by title and verify its existence.
 
@@ -609,6 +616,8 @@ def verify_by_title_search(
             title,
             limit=5,
             s2_api_key=s2_api_key,
+            openalex_email=openalex_email,
+            openalex_api_key=openalex_api_key,
             deduplicate=True,
         )
     except Exception as exc:
@@ -683,6 +692,8 @@ def verify_citations(
     *,
     s2_api_key: str = "",
     inter_verify_delay: float = 1.5,
+    openalex_email: str = "",
+    openalex_api_key: str = "",
 ) -> VerificationReport:
     """Verify all BibTeX entries against real academic APIs.
 
@@ -700,6 +711,8 @@ def verify_citations(
         Optional Semantic Scholar API key for L3 title search.
     inter_verify_delay:
         Seconds to wait between API calls (rate limiting).
+    openalex_email, openalex_api_key:
+        Optional OpenAlex polite-pool email and API key.
     """
     entries = parse_bibtex_entries(bib_text)
     report = VerificationReport(total=len(entries))
@@ -772,6 +785,7 @@ def verify_citations(
             continue
 
         result: CitationResult | None = None
+        openalex_unreachable = False
 
         # Verification order optimized to minimize arXiv API pressure:
         #   DOI → CrossRef (fast, high limit)
@@ -798,8 +812,11 @@ def verify_citations(
         if result is None:
             if api_call_count > 0:
                 time.sleep(_DELAY_OPENALEX)
-            result = verify_by_openalex(title)
+            result = verify_by_openalex(
+                title, email=openalex_email, api_key=openalex_api_key
+            )
             api_call_count += 1
+            openalex_unreachable = result is None
             if result is not None:
                 logger.info(
                     "L3a OpenAlex [%s] %r → %s (%.2f)",
@@ -826,8 +843,30 @@ def verify_citations(
 
         # L3b: S2 title search — last resort fallback
         if result is None:
-            result = verify_by_title_search(title, s2_api_key=s2_api_key)
+            result = verify_by_title_search(
+                title,
+                s2_api_key=s2_api_key,
+                openalex_email=openalex_email,
+                openalex_api_key=openalex_api_key,
+            )
             api_call_count += 1
+            if (
+                result is not None
+                and openalex_unreachable
+                and result.status == VerifyStatus.HALLUCINATED
+            ):
+                # The main index for journal papers was unreachable (e.g.
+                # rate-limited); absence from the fallback search alone is
+                # not evidence the paper doesn't exist.
+                result = CitationResult(
+                    cite_key=key,
+                    title=title,
+                    status=VerifyStatus.SKIPPED,
+                    confidence=0.0,
+                    method="skipped",
+                    details="OpenAlex unreachable; not found by the fallback "
+                    f"search ({result.details})",
+                )
             if result is not None:
                 logger.info(
                     "L3b S2 [%s] %r → %s (%.2f)",

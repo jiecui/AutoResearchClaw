@@ -108,6 +108,38 @@ class TestParseBibtexEntries:
         assert devlin["type"] == "inproceedings"
         assert devlin["doi"] == "10.18653/v1/N19-1423"
 
+    def test_openalex_unreachable_is_skipped_not_hallucinated(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{stuart2024weather,
+              title = {A weather forecast for seizures},
+              year = {2024},
+            }
+        """)
+        seen: list[str] = []
+
+        def mock_urlopen(req: Any, **kwargs: Any) -> MagicMock:
+            seen.append(req.full_url)
+            raise OSError("HTTP Error 429: Too Many Requests")
+
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch("urllib.request.urlopen", side_effect=mock_urlopen),
+            patch("researchclaw.literature.search.search_papers", return_value=[]),
+        ):
+            report = verify_citations(
+                bib, inter_verify_delay=0, openalex_email="me@lab.org", openalex_api_key="k123"
+            )
+
+        assert report.hallucinated == 0 and report.skipped == 1
+        assert "OpenAlex unreachable" in report.results[0].details
+        assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
+        assert not list(tmp_path.glob("*.json"))  # not cached
+
     def test_empty_bib(self) -> None:
         assert parse_bibtex_entries("") == []
 
@@ -376,7 +408,14 @@ class TestVerifyCitations:
                 return arxiv_resp
             if "crossref.org" in url:
                 return crossref_resp
+            if "openalex.org" in url:  # reachable, but no such title
+                return openalex_resp
             raise OSError("unexpected URL")
+
+        openalex_resp = MagicMock()
+        openalex_resp.read.return_value = json.dumps({"results": []}).encode("utf-8")
+        openalex_resp.__enter__ = lambda s: s
+        openalex_resp.__exit__ = MagicMock(return_value=False)
 
         with (
             patch("researchclaw.literature.verify.time.sleep"),
@@ -393,6 +432,38 @@ class TestVerifyCitations:
         assert "summary" in report_dict
         assert "results" in report_dict
         assert report_dict["summary"]["total"] == 3
+
+    def test_openalex_unreachable_is_skipped_not_hallucinated(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{stuart2024weather,
+              title = {A weather forecast for seizures},
+              year = {2024},
+            }
+        """)
+        seen: list[str] = []
+
+        def mock_urlopen(req: Any, **kwargs: Any) -> MagicMock:
+            seen.append(req.full_url)
+            raise OSError("HTTP Error 429: Too Many Requests")
+
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch("urllib.request.urlopen", side_effect=mock_urlopen),
+            patch("researchclaw.literature.search.search_papers", return_value=[]),
+        ):
+            report = verify_citations(
+                bib, inter_verify_delay=0, openalex_email="me@lab.org", openalex_api_key="k123"
+            )
+
+        assert report.hallucinated == 0 and report.skipped == 1
+        assert "OpenAlex unreachable" in report.results[0].details
+        assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
+        assert not list(tmp_path.glob("*.json"))  # not cached
 
     def test_empty_bib(self) -> None:
         report = verify_citations("")
@@ -482,6 +553,38 @@ class TestFilterVerifiedBibtex:
         assert "vaswani2017attention" in filtered
         assert "devlin2019bert" not in filtered
         assert "fakepaper2025hallucinated" not in filtered
+
+    def test_openalex_unreachable_is_skipped_not_hallucinated(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        import researchclaw.literature.verify as verify_mod
+
+        monkeypatch.setattr(verify_mod, "_CACHE_DIR", tmp_path)
+        bib = textwrap.dedent("""\
+            @article{stuart2024weather,
+              title = {A weather forecast for seizures},
+              year = {2024},
+            }
+        """)
+        seen: list[str] = []
+
+        def mock_urlopen(req: Any, **kwargs: Any) -> MagicMock:
+            seen.append(req.full_url)
+            raise OSError("HTTP Error 429: Too Many Requests")
+
+        with (
+            patch("researchclaw.literature.verify.time.sleep"),
+            patch("urllib.request.urlopen", side_effect=mock_urlopen),
+            patch("researchclaw.literature.search.search_papers", return_value=[]),
+        ):
+            report = verify_citations(
+                bib, inter_verify_delay=0, openalex_email="me@lab.org", openalex_api_key="k123"
+            )
+
+        assert report.hallucinated == 0 and report.skipped == 1
+        assert "OpenAlex unreachable" in report.results[0].details
+        assert "api_key=k123" in seen[0] and "mailto=me%40lab.org" in seen[0]
+        assert not list(tmp_path.glob("*.json"))  # not cached
 
     def test_empty_bib(self) -> None:
         report = VerificationReport()

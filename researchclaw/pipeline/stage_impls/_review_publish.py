@@ -2946,7 +2946,15 @@ def _execute_citation_verify(
             ),
         )
 
-    s2_api_key = getattr(config.llm, "s2_api_key", "") or ""
+    import os
+
+    _lit = config.literature_search
+    s2_api_key = (
+        _lit.s2_api_key
+        or getattr(config.llm, "s2_api_key", "")
+        or os.environ.get(_lit.s2_api_key_env, "")
+    )
+    openalex_api_key = _lit.openalex_api_key or os.environ.get(_lit.openalex_api_key_env, "")
 
     from researchclaw.literature.verify import parse_bibtex_entries
     _n_entries = len(parse_bibtex_entries(bib_text))
@@ -2955,7 +2963,12 @@ def _execute_citation_verify(
         "(DOI→CrossRef > OpenAlex > arXiv > S2)…",
         _n_entries,
     )
-    report = verify_citations(bib_text, s2_api_key=s2_api_key)
+    report = verify_citations(
+        bib_text,
+        s2_api_key=s2_api_key,
+        openalex_email=_lit.openalex_email,
+        openalex_api_key=openalex_api_key,
+    )
     logger.info(
         "[citation-verify] Done: %d verified, %d suspicious, "
         "%d hallucinated, %d skipped (integrity: %.0f%%)",
