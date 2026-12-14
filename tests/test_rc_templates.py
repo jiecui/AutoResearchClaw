@@ -172,9 +172,11 @@ class TestListConferences:
         assert "prl" in names
         assert "prx" in names
         assert "epjc" in names
+        # Journal templates
+        assert {"elsevier", "ieee_journal", "nature"} <= set(names)
         # Should be deduplicated — no aliases
-        # 6 ML conferences + 1 generic + 5 HEP = 12
-        assert len(names) == 12
+        # 6 ML conferences + 1 generic + 5 HEP + 3 journals = 15
+        assert len(names) == 15
 
     def test_sorted(self) -> None:
         names = list_conferences()
@@ -188,6 +190,40 @@ class TestConferenceRegistry:
         for key, tpl in CONFERENCE_REGISTRY.items():
             assert isinstance(tpl, ConferenceTemplate)
             assert tpl.name  # not empty
+
+
+class TestJournalTemplates:
+    """Title/abstract placement for article-class and journal templates."""
+
+    def test_generic_puts_title_before_abstract_and_loads_geometry_once(self) -> None:
+        tex = get_template("article").render_preamble("T", "A", "Abs")
+        assert tex.index(r"\maketitle") < tex.index(r"\begin{abstract}")
+        assert tex.count("{geometry}") == 1
+
+    def test_neurips_order_unchanged(self) -> None:
+        tex = get_template("neurips_2025").render_preamble("T", "A", "Abs")
+        assert tex.index(r"\begin{abstract}") < tex.index(r"\maketitle")
+
+    def test_elsevier_frontmatter(self) -> None:
+        tex = get_template("elsevier").render_preamble("T", "A", "Abs")
+        assert r"\documentclass[preprint,12pt]{elsarticle}" in tex
+        body = tex.split(r"\begin{document}", 1)[1]
+        assert body.index(r"\begin{frontmatter}") < body.index(r"\title{T}")
+        assert body.index(r"\end{abstract}") < body.index(r"\end{frontmatter}")
+        assert r"\maketitle" not in tex
+
+    def test_ieee_title_then_abstract(self) -> None:
+        tex = get_template("ieee").render_preamble("T", "A", "Abs")
+        assert r"\documentclass[journal]{IEEEtran}" in tex
+        assert tex.index(r"\maketitle") < tex.index(r"\begin{abstract}")
+        assert "{natbib}" not in tex  # IEEEtran uses plain \cite
+
+    def test_nature_abstract_command_before_maketitle(self) -> None:
+        tex = get_template("nature").render_preamble("T", "A", "Abs")
+        assert r"\documentclass[pdflatex,sn-nature]{sn-jnl}" in tex
+        assert tex.index(r"\abstract{Abs}") < tex.index(r"\maketitle")
+        assert r"\begin{abstract}" not in tex
+        assert get_template("nature").bib_style == "sn-nature"
 
 
 # =====================================================================

@@ -1,4 +1,4 @@
-"""Conference template definitions for NeurIPS, ICLR, and ICML.
+"""Paper template definitions: ML conferences, physics and other journals.
 
 Each template stores the LaTeX preamble, document structure, author format,
 and bibliography style needed to produce a submission-ready ``.tex`` file.
@@ -33,6 +33,9 @@ class ConferenceTemplate:
     columns: int  # 1 or 2
     style_download_url: str
     preamble_extra: str = ""
+    # Standard article-like classes typeset the abstract where it appears, so
+    # it must follow \maketitle; the ML conference styles keep the old order.
+    abstract_after_maketitle: bool = False
 
     def render_preamble(
         self,
@@ -95,24 +98,50 @@ class ConferenceTemplate:
             "" if self.author_format == "revtex" else f"\\title{{{title}}}\n"
         )
 
-        return (
+        head = (
             f"{style_comment}"
             f"{docclass_line}"
             f"{style_line}"
             f"{pkg_lines}\n"
             f"{preamble_extra}\n"
             f"\n"
+        )
+        if self.author_format == "elsevier":
+            # elsarticle: everything inside frontmatter, no \maketitle
+            return (
+                f"{head}"
+                f"\\begin{{document}}\n"
+                f"\\begin{{frontmatter}}\n"
+                f"\\title{{{title}}}\n"
+                f"{author_block}\n"
+                f"\\begin{{abstract}}\n{abstract}\n\\end{{abstract}}\n"
+                f"\\end{{frontmatter}}\n"
+            )
+        if self.author_format == "springer":
+            # sn-jnl: \abstract{} is a command and must precede \maketitle
+            return (
+                f"{head}"
+                f"\\begin{{document}}\n"
+                f"\\title{{{title}}}\n"
+                f"{author_block}\n"
+                f"\\abstract{{{abstract}}}\n"
+                f"\n"
+                f"\\maketitle\n"
+            )
+        abstract_block = f"\\begin{{abstract}}\n{abstract}\n\\end{{abstract}}\n"
+        if self.abstract_after_maketitle:
+            title_and_abstract = f"\\maketitle\n\n{abstract_block}"
+        else:
+            title_and_abstract = f"{abstract_block}\n\\maketitle\n"
+        return (
+            f"{head}"
             f"{preamble_title}"
             f"\n"
             f"{preamble_author}"
             f"\n"
             f"\\begin{{document}}\n"
             f"{post_doc_author}"
-            f"\\begin{{abstract}}\n"
-            f"{abstract}\n"
-            f"\\end{{abstract}}\n"
-            f"\n"
-            f"\\maketitle\n"
+            f"{title_and_abstract}"
         )
 
     def render_footer(self, bib_file: str = "references") -> str:
@@ -155,6 +184,18 @@ class ConferenceTemplate:
             return (
                 f"\\author{{{authors}}}\n"
                 f"\\affiliation{{Affiliation}}"
+            )
+        if self.author_format == "elsevier":
+            return (
+                f"\\author[aff1]{{{authors}}}\n"
+                f"\\affiliation[aff1]{{organization={{Affiliation}}}}"
+            )
+        if self.author_format == "ieee":
+            return f"\\author{{{authors}\\thanks{{Affiliation}}}}"
+        if self.author_format == "springer":
+            return (
+                f"\\author*[1]{{\\fnm{{{authors}}}}}\\email{{author@example.com}}\n"
+                f"\\affil*[1]{{\\orgname{{Affiliation}}}}"
             )
         return f"\\author{{{authors}}}"
 
@@ -497,14 +538,92 @@ GENERIC = ConferenceTemplate(
         "amsmath",
         "graphicx",
         "natbib",
-        "geometry",
         "adjustbox",
     ),
     author_format="neurips",
     bib_style="plainnat",
     columns=1,
     style_download_url="",
+    # geometry is loaded here with options; listing it in extra_packages too
+    # caused an option clash that stopped pdflatex.
     preamble_extra="\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\usepackage[margin=1in]{geometry}",
+    abstract_after_maketitle=True,
+)
+
+
+# ---------------------------------------------------------------------------
+# Journal templates (review articles and other journal submissions)
+#
+# elsarticle and IEEEtran ship with TeX Live (texlive-publishers); the
+# Springer Nature class (sn-jnl) is downloaded from the publisher.
+# ---------------------------------------------------------------------------
+
+ELSEVIER = ConferenceTemplate(
+    name="elsevier",
+    display_name="Elsevier journal (elsarticle)",
+    year=2025,
+    document_class="elsarticle",
+    style_package="",
+    style_options="preprint,12pt",
+    extra_packages=(
+        "hyperref",
+        "url",
+        "booktabs",
+        "amsmath",
+        "amssymb",
+        "graphicx",
+        "adjustbox",
+    ),
+    author_format="elsevier",
+    bib_style="elsarticle-num",
+    columns=1,
+    style_download_url="https://www.elsevier.com/researcher/author/policies-and-guidelines/latex-instructions",
+    preamble_extra="\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}",
+)
+
+IEEE_JOURNAL = ConferenceTemplate(
+    name="ieee_journal",
+    display_name="IEEE journal (IEEEtran)",
+    year=2025,
+    document_class="IEEEtran",
+    style_package="",
+    style_options="journal",
+    extra_packages=(
+        "cite",
+        "url",
+        "booktabs",
+        "amsmath",
+        "amssymb",
+        "graphicx",
+        "adjustbox",
+    ),
+    author_format="ieee",
+    bib_style="IEEEtran",
+    columns=2,
+    style_download_url="https://journals.ieeeauthorcenter.ieee.org/create-your-ieee-journal-article/authoring-tools-and-templates/",
+    preamble_extra="\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}",
+    abstract_after_maketitle=True,
+)
+
+NATURE = ConferenceTemplate(
+    name="nature",
+    display_name="Nature Portfolio / Springer Nature (sn-jnl)",
+    year=2025,
+    document_class="sn-jnl",
+    style_package="",
+    style_options="pdflatex,sn-nature",
+    extra_packages=(
+        "url",
+        "booktabs",
+        "amsmath",
+        "amssymb",
+        "graphicx",
+        "adjustbox",
+    ),
+    author_format="springer",
+    bib_style="sn-nature",
+    columns=1,
+    style_download_url="https://www.springernature.com/gp/authors/campaigns/latex-author-support",
 )
 
 
@@ -520,6 +639,13 @@ CONFERENCE_REGISTRY: dict[str, ConferenceTemplate] = {
     # Generic for non-ML domains
     "generic": GENERIC,
     "article": GENERIC,
+    # Journals
+    "elsevier": ELSEVIER,
+    "elsarticle": ELSEVIER,
+    "ieee_journal": IEEE_JOURNAL,
+    "ieee": IEEE_JOURNAL,
+    "nature": NATURE,
+    "springer_nature": NATURE,
     # Versioned keys (all versions)
     "neurips_2025": NEURIPS_2025,
     "neurips_2024": NEURIPS_2024,
