@@ -584,6 +584,7 @@ Browse community skills: [K-Dense-AI/claude-scientific-skills](https://github.co
 project:
   name: "my-research"              # Project identifier
   mode: "docs-first"               # docs-first | semi-auto | full-auto
+  paper_type: "research"           # research | review (literature review, see "Review Mode")
 
 # === Research ===
 research:
@@ -704,9 +705,16 @@ web_search:
 
 # === Export ===
 export:
-  target_conference: "neurips_2025"  # neurips_2025 | iclr_2026 | icml_2026
+  target_conference: "neurips_2025"  # neurips_2025 | iclr_2026 | icml_2026 | article | elsevier | ieee_journal | nature | jhep | prd ...
   authors: "Anonymous"
   bib_file: "references"
+
+# === Review mode (used only when project.paper_type: review) ===
+review:
+  max_shortlist: 60                # Papers kept after title/abstract screening
+  screen_batch_size: 50            # Candidates per screening LLM call
+  card_batch_size: 8               # Papers per knowledge-card LLM call (both modes)
+  max_rollbacks: 1                 # Times the Stage 15 coverage check may expand the search
 
 # === Prompts ===
 prompts:
@@ -788,6 +796,35 @@ The global and China API references are available from the
 [MiniMax China platform](https://platform.minimaxi.com/docs).
 
 </details>
+
+---
+
+## 📚 Review Mode (literature reviews)
+
+Set `project.paper_type: "review"` to produce a critical literature review instead
+of an empirical paper. The pipeline keeps its 23 stages but changes what several
+of them do:
+
+| Stage | Research mode | Review mode |
+|---|---|---|
+| 5 Literature screen | One LLM call over the top candidates | Every candidate screened in batches; each decision and reason logged in `screening_log.jsonl` |
+| 8 Hypotheses | Falsifiable hypotheses | Review questions, scope and taxonomy |
+| 9 Experiment design (gate) | Experiment plan | Review protocol: eligibility, themes, validation levels, appraisal criteria |
+| 10–13 Code / run / refine | Experiments | Skipped |
+| 14 Result analysis | Experiment analysis | Eligibility check, evidence table, PRISMA 2020 counts, computed summary, figures, thematic synthesis |
+| 15 Research decision | PROCEED / REFINE / PIVOT | Coverage check: PROCEED, or EXPAND_SEARCH back to Stage 3 (`review.max_rollbacks`) |
+| 16–20 Writing and judging | Conference paper | Review article: Review Methodology, thematic sections, Comparative Analysis, Open Challenges, Limitations of This Review; reviewers and quality gate judge it as a review |
+| 22 Export | `neurips_2025` default | `article` default; experiment-based number sanitizing is off, and Stage 20 checks table numbers against the evidence table instead |
+
+Review figures are drawn directly from the data (no LLM-written code): PRISMA flow
+diagram, studies per year, studies per approach category, and the most widely reported
+metric by validation level. Journal templates: `article`, `elsevier`, `ieee_journal`
+(`elsarticle`/`IEEEtran` need TeX Live's `texlive-publishers`) and `nature` (Springer
+Nature `sn-jnl`, downloaded from the publisher).
+
+Screening and extraction work from titles, abstracts and metadata (plus Consensus
+study details when available); the paper states this in its methodology and
+limitations.
 
 ---
 

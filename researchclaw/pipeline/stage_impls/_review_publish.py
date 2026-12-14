@@ -1572,6 +1572,32 @@ def _resolve_missing_citations(
 # Stage 22: Export & Publish
 # ---------------------------------------------------------------------------
 
+
+def _insert_before_heading(text: str, heading: str, block: str) -> tuple[str, bool]:
+    """Insert *block* before the line that starts with *heading*.
+
+    Line-anchored, so "# Conclusion" does not match inside "## Conclusion"
+    (a substring match used to split such headings in two).
+    """
+    m = re.search(rf"(?m)^{re.escape(heading)}(?![^\s\d.])", text)
+    if not m:
+        return text, False
+    return text[: m.start()] + block + text[m.start():], True
+
+
+def _insert_at_section_end(text: str, title: str, block: str) -> tuple[str, bool]:
+    """Insert *block* at the end of the section whose heading contains *title*."""
+    if not title:
+        return text, False
+    m = re.search(rf"(?mi)^(#{{1,3}})\s+(?:\d+\.?\s*)?{re.escape(title)}.*$", text)
+    if not m:
+        return text, False
+    level = len(m.group(1))
+    nxt = re.compile(rf"(?m)^#{{1,{level}}}\s").search(text, m.end())
+    pos = nxt.start() if nxt else len(text)
+    return text[:pos].rstrip() + "\n\n" + block + "\n\n" + text[pos:], True
+
+
 def _execute_export_publish(
     stage_dir: Path,
     run_dir: Path,
@@ -1814,16 +1840,33 @@ def _execute_export_publish(
                        "## Background", "## 2. Related", "## 2 Related Work"],
         }
         _total_inserted = 0
+        if _review22:
+            # Reviews: each figure goes to the end of the section it belongs to.
+            _review_targets = (
+                ("prisma", "Review Methodology"),
+                ("studies_per_year", "Overview of Included Studies"),
+                ("studies_by_approach", "Overview of Included Studies"),
+                ("performance_by_validation", "Comparative Analysis"),
+            )
+            for category in list(_fig_placement):
+                remaining = []
+                for fig_md in _fig_placement[category]:
+                    target = next((sec for key, sec in _review_targets if key in fig_md), "")
+                    final_paper, ok = _insert_at_section_end(final_paper, target, fig_md)
+                    if ok:
+                        _total_inserted += 1
+                    else:
+                        remaining.append(fig_md)
+                _fig_placement[category] = remaining
         for category, figs in _fig_placement.items():
             if not figs:
                 continue
             fig_block = "\n\n" + "\n\n".join(figs) + "\n\n"
             inserted = False
             for marker in _section_markers.get(category, []):
-                if marker in final_paper:
-                    # Insert BEFORE the marker section (so figure appears at end of previous section)
-                    final_paper = final_paper.replace(marker, fig_block + marker, 1)
-                    inserted = True
+                # Insert BEFORE the marker section (so figure appears at end of previous section)
+                final_paper, inserted = _insert_before_heading(final_paper, marker, fig_block)
+                if inserted:
                     _total_inserted += len(figs)
                     break
             if not inserted:
@@ -1831,9 +1874,8 @@ def _execute_export_publish(
                 for fallback in ["# Conclusion", "## Conclusion",
                                  "# Limitations", "## Limitations",
                                  "# Discussion", "## Discussion"]:
-                    if fallback in final_paper:
-                        final_paper = final_paper.replace(fallback, fig_block + fallback, 1)
-                        inserted = True
+                    final_paper, inserted = _insert_before_heading(final_paper, fallback, fig_block)
+                    if inserted:
                         _total_inserted += len(figs)
                         break
             if not inserted:
@@ -2708,9 +2750,10 @@ def _execute_export_publish(
                 len(requirements),
             )
     # WS-5.5: Generate framework diagram prompt for methodology section
+    # (a review proposes no method, so there is no framework to draw)
     try:
-        _framework_prompt = _generate_framework_diagram_prompt(
-            final_paper, config, llm=llm
+        _framework_prompt = (
+            "" if _review22 else _generate_framework_diagram_prompt(final_paper, config, llm=llm)
         )
         if _framework_prompt:
             _chart_dir = stage_dir / "charts"

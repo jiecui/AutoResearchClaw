@@ -32,6 +32,7 @@ Config: `config.researchclaw.example.yaml` is the tracked template (never add se
 - `runner.py`: `execute_pipeline()` / `execute_iterative_pipeline()` — stage loop, rollbacks, checkpoints, `heartbeat.json` (read by `sentinel.sh`), experiment repair, packaging, MetaClaw post-hook.
 - Each stage writes to `<run_dir>/stage-NN/`; later stages find prior artifacts by filename via `_read_prior_artifact`. **Renaming an output file requires updating its contract and every consumer.**
 - Anti-fabrication/review add-ons: `debate.py`, `tournament.py`, `paper_verifier.py`, `verified_registry.py`, `requirements_judge.py`.
+- Review mode (`project.paper_type: review`): switch and contract overrides in `_review.py`; stages 10–13 skipped; stages 8/9/14/15 hand off to `stage_impls/_review_stages.py`; same output filenames; prompt overlay in `prompts/review.py`; deterministic PRISMA/summary/figure/number-check helpers in `researchclaw/review/`. Keep every review path behind `is_review_mode(config)` so research mode is unchanged.
 
 **LLM layer** (`researchclaw/llm/`)
 - `create_llm_client(config)` → `ACPClient` (`llm.provider == "acp"`) or `LLMClient` (OpenAI-compatible chat/Responses, via `llm.wire_api`).

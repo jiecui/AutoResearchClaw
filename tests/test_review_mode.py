@@ -674,3 +674,145 @@ def test_review_draft_uses_review_record_and_structure(
     assert first.index("[cook2013]") < first.index("[bg2019]")  # included studies first
     assert "fig_prisma_flow.png" in first
     assert "MethodName" not in first
+
+
+# ── Stage 22 figure placement ─────────────────────────────────────────────
+
+
+def test_insert_before_heading_is_line_anchored() -> None:
+    from researchclaw.pipeline.stage_impls._review_publish import _insert_before_heading
+
+    text = "## Results\nx\n\n## Conclusion\ny\n"
+    out, ok = _insert_before_heading(text, "# Conclusion", "FIG\n")
+    assert not ok and out == text  # "# Conclusion" must not match inside "## Conclusion"
+    out, ok = _insert_before_heading(text, "## Conclusion", "FIG\n")
+    assert ok and "FIG\n## Conclusion" in out
+
+
+def test_insert_at_section_end() -> None:
+    from researchclaw.pipeline.stage_impls._review_publish import _insert_at_section_end
+
+    text = "## Review Methodology\nm\n### Search\ns\n## Overview of Included Studies\no\n"
+    out, ok = _insert_at_section_end(text, "Review Methodology", "FIG")
+    assert ok
+    assert out.index("### Search") < out.index("FIG") < out.index("## Overview")
+    assert _insert_at_section_end(text, "Missing", "FIG") == (text, False)
+
+
+# ── End to end ────────────────────────────────────────────────────────────
+
+
+def test_review_pipeline_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """All 23 stages in review mode with a scripted LLM and no network."""
+    import re
+
+    import researchclaw.literature.verify as rc_verify
+    from researchclaw.literature.models import Author, Paper
+    from researchclaw.llm import client as rc_client
+
+    class _Resp:
+        def __init__(self, content: str) -> None:
+            self.content = content
+            self.finish_reason = "stop"
+            self.truncated = False
+            self.model = "fake"
+            self.prompt_tokens = self.completion_tokens = self.total_tokens = 0
+
+    class FakeLLM:
+        config = type("C", (), {"base_url": "http://fake", "api_key": "k", "primary_model": "fake"})()
+
+        def chat(self, messages: list[dict[str, str]], *, json_mode: bool = False, **_kw: Any) -> _Resp:
+            u = messages[-1]["content"]
+            if "Candidates JSONL:" in u:
+                return _Resp(json.dumps({"decisions": [
+                    {"paper_id": r["paper_id"], "include": int(r["paper_id"].split("-")[1]) % 4 != 0,
+                     "relevance_score": 0.9, "reason": "on topic"}
+                    for r in _jsonl_rows(u, "Candidates JSONL:")]}))
+            if "Papers JSONL:" in u:
+                return _Resp(json.dumps({"cards": [
+                    {"paper_id": r["paper_id"], "title": r.get("title"),
+                     "approach_category": "deep learning" if i % 2 else "nonlinear dynamics",
+                     "outcomes": [{"metric": "sensitivity", "value": 0.6 + 0.01 * i}]}
+                    for i, r in enumerate(_jsonl_rows(u, "Papers JSONL:"))]}))
+            if "Cards JSONL:" in u:
+                return _Resp(json.dumps({"studies": [
+                    {"card_id": c["card_id"], "include": c["card_id"] != "card-2",
+                     "exclusion_reason": "detection only", "theme": c.get("approach_category"),
+                     "approach_category": c.get("approach_category"),
+                     "validation_level": "prospective" if i % 3 == 0 else "held-out",
+                     "outcomes": c.get("outcomes", [])}
+                    for i, c in enumerate(_jsonl_rows(u, "Cards JSONL:"))]}))
+            if "Return JSON: {eligibility" in u:
+                return _Resp(json.dumps({"themes": [{"name": "deep learning"},
+                                                    {"name": "nonlinear dynamics"}]}))
+            if "decision: 'proceed'|'expand_search'" in u:
+                return _Resp(json.dumps({"decision": "proceed", "gaps": []}))
+            if "score_1_to_10" in u:
+                return _Resp(json.dumps({"score_1_to_10": 8, "verdict": "accept"}))
+            if "Revise the review article" in u:
+                return _Resp(u.split("Draft:\n", 1)[1])
+            keys = re.findall(r"- \[([a-z]+\d{4}[a-z]*)\]", u)
+            cite = f"[{keys[0]}]" if keys else ""
+            if "Write the first sections of the review article" in u:
+                return _Resp("## Title\nSeizure forecasting: a critical review\n\n## Abstract\nA.\n\n"
+                             f"## Introduction\nForecasting {cite}.\n\n## Review Methodology\nSearch.")
+            if "Write the next sections" in u:
+                return _Resp(f"## Overview of Included Studies\nStudies {cite}.\n\n## Deep Learning\nX.")
+            if "Write the final sections" in u:
+                return _Resp("## Comparative Analysis\nY.\n\n## Limitations of This Review\nZ.\n\n"
+                             "## Conclusion\nDone.")
+            return _Resp("{}" if json_mode else "## Notes\nSeizure forecasting text.")
+
+    def fake_search(queries: list[str], **kw: Any) -> list[Paper]:
+        if kw.get("stats") is not None:
+            kw["stats"].update({"records_identified": 40, "identified_by_source": {"openalex": 40},
+                                "records_after_dedup": 24})
+        return [Paper(paper_id=f"oa-{i}", title=f"Seizure forecasting study {i}", year=2000 + i,
+                      abstract="Seizure forecasting from EEG.", authors=(Author(f"Author{i} Smith"),),
+                      venue="Epilepsia", citation_count=10 + i, doi=f"10.1/{i}", source="openalex")
+                for i in range(24)]
+
+    def fake_verify(bib_text: str, **_kw: Any) -> Any:
+        keys = re.findall(r"@\w+\{([^,]+),", bib_text)
+        return rc_verify.VerificationReport(
+            total=len(keys), verified=len(keys),
+            results=[rc_verify.CitationResult(cite_key=k, title=k, status=rc_verify.VerifyStatus.VERIFIED,
+                                              confidence=1.0, method="doi") for k in keys],
+        )
+
+    llm = FakeLLM()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(rc_client.LLMClient, "from_rc_config", classmethod(lambda cls, c: llm))
+    monkeypatch.setattr("researchclaw.literature.search.search_papers_multi_query", fake_search)
+    monkeypatch.setattr(rc_verify, "verify_citations", fake_verify)
+    monkeypatch.setattr("researchclaw.data.load_seminal_papers", lambda _t: [])
+    data = _config_dict(tmp_path, paper_type="review")
+    data["web_search"] = {"enabled": False}
+    data["review"] = {"max_shortlist": 12, "card_batch_size": 5}
+    cfg = RCConfig.from_dict(data, check_paths=False)
+    run = tmp_path / "run"
+
+    results = rc_runner.execute_pipeline(
+        run_dir=run, run_id="e2e", config=cfg, adapters=AdapterBundle(), auto_approve_gates=True,
+    )
+
+    assert [r.status for r in results] == [StageStatus.DONE] * 23, [
+        (r.stage.name, r.error) for r in results if r.status != StageStatus.DONE
+    ]
+    final = (run / "stage-22" / "paper_final.md").read_text()
+    headings = re.findall(r"(?m)^#{1,2} (.+)$", final)
+    assert "Review Methodology" in headings and "Conclusion" in headings
+    assert not {"Method", "Experiments", "Results"} & set(headings)
+    prisma = json.loads((run / "stage-14" / "prisma_counts.json").read_text())
+    assert prisma["identification"]["duplicates_removed"] == 16
+    assert prisma["screening"]["records_screened"] == 24
+    assert prisma["included"]["studies"] == 11
+    # each review figure sits at the end of its own section
+    order = [final.index(s) for s in (
+        "## Review Methodology", "fig_prisma_flow.png", "## Overview of Included Studies",
+        "fig_studies_per_year.png", "## Comparative Analysis",
+        "fig_performance_by_validation.png", "## Conclusion")]
+    assert order == sorted(order)
+    assert not (run / "stage-22" / "charts" / "framework_diagram_prompt.md").exists()

@@ -38,9 +38,13 @@ logger = logging.getLogger(__name__)
 
 
 def _select_output_files(contract, config) -> tuple[str, ...]:
-    """Pick the contract's collider-mode outputs when running collider_agent."""
+    """Pick mode-specific outputs: collider_agent or review mode."""
     if contract is None:
         return ()
+    from researchclaw.pipeline._review import REVIEW_OUTPUT_OVERRIDES, is_review_mode
+
+    if is_review_mode(config) and contract.stage in REVIEW_OUTPUT_OVERRIDES:
+        return REVIEW_OUTPUT_OVERRIDES[contract.stage]
     mode = getattr(getattr(config, "experiment", None), "mode", "") or ""
     alt = getattr(contract, "collider_output_files", ()) or ()
     if mode == "collider_agent" and alt:

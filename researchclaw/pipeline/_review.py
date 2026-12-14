@@ -31,6 +31,11 @@ REVIEW_INPUT_OVERRIDES: dict[Stage, tuple[str, ...]] = {
     Stage.RESULT_ANALYSIS: ("cards/", "exp_plan.yaml"),
 }
 
+# Stage 22 exports experiment code in research mode; a review has none.
+REVIEW_OUTPUT_OVERRIDES: dict[Stage, tuple[str, ...]] = {
+    Stage.EXPORT_PUBLISH: ("paper_final.md",),
+}
+
 # Stage 15 decision -> rollback target in review mode.
 REVIEW_DECISION_ROLLBACK: dict[str, Stage] = {
     "expand_search": Stage.SEARCH_STRATEGY,

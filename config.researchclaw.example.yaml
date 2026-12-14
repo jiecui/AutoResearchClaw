@@ -1,6 +1,7 @@
 project:
   name: "my-research"
   mode: "full-auto"
+  paper_type: "research" # research | review (literature review: stages 10-13 skipped)
 
 research:
   topic: "Your research topic here"
@@ -98,6 +99,14 @@ literature_search:
   consensus_study_types: [] # e.g. ["rct", "meta-analysis", "systematic review"]
   consensus_exclude_preprints: false
   consensus_human: false
+
+# Used only when project.paper_type is "review" (card_batch_size applies to both)
+review:
+  max_shortlist: 60 # papers kept after title/abstract screening
+  screen_batch_size: 50 # candidates per screening LLM call
+  card_batch_size: 8 # papers per knowledge-card LLM call
+  max_rollbacks: 1 # times the Stage 15 coverage check may expand the search
+
 security:
   hitl_required_stages: [5, 9, 20]
   allow_publish_without_approval: false
