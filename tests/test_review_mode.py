@@ -451,7 +451,7 @@ def _cards_fixture(run_dir: Path) -> None:
         {"card_id": "card-1", "paper_id": "p1", "cite_key": "cook2013", "title": "Prospective iEEG advisory",
          "outcomes": [{"metric": "sensitivity", "value": 0.65}]},
         {"card_id": "card-2", "paper_id": "p2", "cite_key": "kuhl2018", "title": "Deep learning forecasting",
-         "data_population": "Melbourne cohort of 15 patients",
+         "data_population": "Melbourne cohort of 15 patients", "validation": "held-out, 2012",
          "outcomes": [{"metric": "sensitivity", "value": 0.75},
                       {"metric": "specificity", "value": 0.93}]},
         {"card_id": "card-3", "paper_id": "p3", "cite_key": "baud2018", "title": "Multiday cycles",
@@ -560,6 +560,7 @@ def test_review_stages_8_to_15_produce_review_artifacts(
     assert kuhl["ungrounded_outcomes"] == [{"metric": "specificity", "value": 0.93, "unit": ""}]
     assert kuhl["data_population"] == "Melbourne cohort of n.r. patients"
     assert kuhl["ungrounded_numbers"] == ["15"]
+    assert kuhl["validation"] == "held-out, 2012"  # the paper's own year (shortlist metadata)
     grounding = json.loads((s14 / "grounding_report.json").read_text())
     assert grounding["outcomes_kept"] == 3 and grounding["outcomes_dropped"] == 1
     reasons = {e["cite_key"]: e["exclusion_reason"] for e in table["excluded"]}
@@ -931,3 +932,18 @@ def test_review_known_values_include_counts_and_shares() -> None:
     )
     assert {0.8, 300.0, 8.0, 3.0, 37.5, 38} <= known  # 3/8 studies = 37.5%
     assert not {0.99, 77.0, 10.1016} & known  # rejected values and identifiers
+
+
+def test_prisma_exclusion_reasons_are_shortened_and_merged() -> None:
+    from researchclaw.review.figures import _reason_lines
+
+    lines = _reason_lines({
+        "No usable results, outcomes, or validation details available in the provided input.": 5,
+        "No usable results; no abstract, outcomes, or validation details available.": 4,
+        "not eligible (title/abstract)": 3,
+        "Animal study only": 2, "Duplicate report": 1, "Conference abstract": 1,
+    })
+    assert lines.splitlines()[1:] == [
+        "No usable results: 9", "not eligible (title/abstract): 3",
+        "Animal study only: 2", "Duplicate report: 1", "other reasons: 1",
+    ]

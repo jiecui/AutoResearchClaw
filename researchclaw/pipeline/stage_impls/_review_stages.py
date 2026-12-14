@@ -277,11 +277,11 @@ def execute_review_evidence(
             excluded.append({**base, "exclusion_reason": str(row.get("exclusion_reason") or "not eligible")})
             continue
         entry = {**base}
-        # Only the paper's own text (title, abstract, retrieved evidence
-        # snippet) can vouch for a number; values the LLM wrote that are not
-        # in it are dropped and recorded.
+        # Only the paper's own record (title, year, abstract, retrieved
+        # evidence snippet) can vouch for a number; values the LLM wrote that
+        # are not in it are dropped and recorded.
         source = source_numbers(" ".join(
-            str(paper.get(k) or "") for k in ("title", "abstract", "evidence")
+            str(paper.get(k) or "") for k in ("title", "year", "abstract", "evidence")
         ))
         ungrounded_numbers: list[str] = []
         for key in ("theme", "approach_category", "study_design", "data_population",

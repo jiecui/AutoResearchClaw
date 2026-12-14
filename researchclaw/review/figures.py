@@ -33,6 +33,27 @@ def _plt() -> Any:
     return plt
 
 
+def _short_reason(reason: str, limit: int = 42) -> str:
+    """First clause of a long exclusion reason, cut to fit a flow-diagram box."""
+    if len(str(reason).strip()) <= limit:
+        return str(reason).strip()
+    text = re.split(r"[;.:,(]", str(reason).strip(), maxsplit=1)[0].strip() or str(reason).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _reason_lines(reasons: dict[str, Any], top: int = 4) -> str:
+    """Top exclusion reasons (shortened, merged) plus an 'other' bucket."""
+    merged: Counter[str] = Counter()
+    for reason, n in reasons.items():
+        merged[_short_reason(reason)] += int(n or 0)
+    items = merged.most_common()
+    lines = [f"\n{k}: {v}" for k, v in items[:top]]
+    rest = sum(v for _, v in items[top:])
+    if rest:
+        lines.append(f"\nother reasons: {rest}")
+    return "".join(lines)
+
+
 def prisma_flow(counts: dict[str, Any], path: Path) -> Path:
     """PRISMA 2020-style flow diagram."""
     plt = _plt()
@@ -49,9 +70,9 @@ def prisma_flow(counts: dict[str, Any], path: Path) -> Path:
         f"Duplicates removed: n = {ident['duplicates_removed']}\n"
         f"Other sources added: n = {ident['other_sources']}",
         f"Records excluded\nn = {scr['records_excluded']}"
-        + "".join(f"\n{k}: {v}" for k, v in scr.get("exclusion_reasons", {}).items()),
+        + _reason_lines(scr.get("exclusion_reasons", {}), top=5),
         f"Reports excluded\nn = {elig['reports_excluded']}"
-        + "".join(f"\n{k}: {v}" for k, v in list(elig.get("exclusion_reasons", {}).items())[:5]),
+        + _reason_lines(elig.get("exclusion_reasons", {})),
         "",
     ]
     fig, ax = plt.subplots(figsize=(10, 8.5))
