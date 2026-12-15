@@ -711,7 +711,7 @@ export:
 
 # === Review mode (used only when project.paper_type: review) ===
 review:
-  max_shortlist: 60                # Papers kept after title/abstract screening
+  max_shortlist: 1000              # Papers kept after title/abstract screening
   screen_batch_size: 50            # Candidates per screening LLM call
   card_batch_size: 8               # Papers per knowledge-card LLM call (both modes)
   max_rollbacks: 1                 # Times the Stage 15 coverage check may expand the search

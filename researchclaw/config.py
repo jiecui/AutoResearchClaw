@@ -144,7 +144,7 @@ class ProjectConfig:
 class ReviewConfig:
     """Settings used only when ``project.paper_type == "review"``."""
 
-    max_shortlist: int = 60  # papers kept after title/abstract screening
+    max_shortlist: int = 1000  # papers kept after title/abstract screening
     screen_batch_size: int = 50  # candidates per screening LLM call
     card_batch_size: int = 8  # papers per knowledge-card LLM call (both modes)
     max_rollbacks: int = 1  # Stage 15 expand_search -> Stage 3 at most this often

@@ -102,7 +102,7 @@ literature_search:
 
 # Used only when project.paper_type is "review" (card_batch_size applies to both)
 review:
-  max_shortlist: 60 # papers kept after title/abstract screening
+  max_shortlist: 1000 # papers kept after title/abstract screening
   screen_batch_size: 50 # candidates per screening LLM call
   card_batch_size: 8 # papers per knowledge-card LLM call
   max_rollbacks: 1 # times the Stage 15 coverage check may expand the search
