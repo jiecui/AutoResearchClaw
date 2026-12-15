@@ -46,9 +46,10 @@ Config: `config.researchclaw.example.yaml` is the tracked template (never add se
 
 **Experiments** (`researchclaw/experiment/`): `factory.py` selects sandbox by `experiment.mode` (`simulated`, `sandbox`, `docker`, `ssh_remote`, `colab_drive`, agentic/domain-specific). `validator.py` runs AST, security, and import checks (with auto-repair) before generated code runs.
 
-**Other**: `hitl/` (see `docs/HITL_GUIDE.md`), `literature/`, `metaclaw_bridge/` + `evolution*.py`, `server/`, `dashboard/`, `web/`, `mcp/`, `overleaf/`, `wizard/`; `cli.py` is the argparse entry for all subcommands.
+**Other**: `hitl/` (see `docs/HITL_GUIDE.md`), `literature/` (arXiv / Semantic Scholar / OpenAlex search; `verify.py` backs citation verification), `metaclaw_bridge/` + `evolution*.py`, `server/`, `dashboard/`, `web/`, `mcp/`, `overleaf/`, `wizard/`; `cli.py` is the argparse entry for all subcommands.
 
 ## Conventions
 
 - Branch from `main`, one concern per PR, include tests for new functionality.
+- `CLAUDE.md` mirrors this file; update both when changing either.
 - Optional integrations (reviewer LLM, debate panel, HITL, MetaClaw, notifications) degrade to no-ops on error instead of raising; keep new optional features that way.
