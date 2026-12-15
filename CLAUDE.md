@@ -23,6 +23,8 @@ researchclaw run --config config.arc.yaml --from-stage 14 --to-stage 17   # part
 researchclaw run --resume --output artifacts/<run>          # resume from checkpoint
 ```
 
+No linter or formatter is configured.
+
 `tests/e2e_real_llm.py` and `tests/e2e_docker_sandbox.py` need real API keys / Docker and are run directly with `python`, not part of the unit suite. `scripts/test_*.py` are live manual harnesses, not pytest tests.
 
 Config: `config.researchclaw.example.yaml` is the tracked template (never put secrets in it). `config.arc.yaml` and `config.yaml` are local and gitignored; so are `artifacts/` run outputs.
@@ -36,7 +38,7 @@ Config: `config.researchclaw.example.yaml` is the tracked template (never put se
 - `runner.py` — `execute_pipeline()` / `execute_iterative_pipeline()`: stage loop, rollbacks, checkpoint (`read_checkpoint`/`resume_from_checkpoint`), `heartbeat.json` (consumed by `sentinel.sh` watchdog), experiment diagnosis/repair, deliverable packaging, MetaClaw post-hook.
 - Each stage writes to `<run_dir>/stage-NN/`; later stages locate prior artifacts by filename through `_read_prior_artifact`, so renaming an output file means updating its contract and every consumer.
 - Review-quality add-ons: `debate.py` (multi-model panel at stages 8/14/18), `tournament.py` (best-of-N), `paper_verifier.py`, `verified_registry.py`, `requirements_judge.py` (anti-fabrication checks tying paper numbers to real experiment metrics).
-- Review mode (`project.paper_type: review`): `_review.py` holds the switch and the contract overrides; the runner skips stages 10–13, and stages 8/9/14/15 hand off to `stage_impls/_review_stages.py` (review questions, protocol, evidence table + PRISMA + figures, coverage check that may roll back to stage 3). Output filenames stay the same so contracts and consumers still work. Stage 20 checks table numbers against `evidence_table.json` instead of experiment metrics, and stage 22 skips experiment-based sanitizing. Review prompts are an overlay (`prompts/review.py`) applied on top of any domain bank; deterministic helpers live in `researchclaw/review/` (PRISMA counts, summaries, number check, figures).
+- Review mode (`project.paper_type: review`): `_review.py` holds the switch and the contract overrides; the runner skips stages 10–13, and stages 8/9/14/15 hand off to `stage_impls/_review_stages.py` (review questions, protocol, evidence table + PRISMA + figures, coverage check that may roll back to stage 3). Output filenames stay the same so contracts and consumers still work. Keep every review-only path behind `is_review_mode(config)` so research mode is unchanged. Stage 20 checks table numbers against `evidence_table.json` instead of experiment metrics, and stage 22 skips experiment-based sanitizing. Review prompts are an overlay (`prompts/review.py`) applied on top of any domain bank; deterministic helpers live in `researchclaw/review/` (PRISMA counts, summaries, number check, figures).
 
 **LLM layer** (`researchclaw/llm/`):
 - `create_llm_client(config)` returns `ACPClient` (`acp_client.py`, spawns an ACP agent such as Claude Code/acpx when `llm.provider == "acp"`) or `LLMClient` (`client.py`, OpenAI-compatible chat or Responses API via `llm.wire_api`).
@@ -50,9 +52,10 @@ Config: `config.researchclaw.example.yaml` is the tracked template (never put se
 
 **Experiment execution** (`researchclaw/experiment/`): `factory.py` picks the sandbox by `experiment.mode` (`simulated`, `sandbox`, `docker`, `ssh_remote`, `colab_drive`, plus agentic/domain-specific sandboxes). `validator.py` runs AST syntax check, security scan, and import check (with auto-repair) on generated code before it runs. Code-generation agents: `pipeline/code_agent.py`, `experiment/code_agent.py`, and `pipeline/opencode_bridge.py` (OpenCode CLI).
 
-**Other subsystems**: `hitl/` (human-in-the-loop sessions, pause/approve/reject/guide; CLI `attach`/`status`/`approve`/`reject`/`guide`; see `docs/HITL_GUIDE.md`), `literature/` (arXiv / Semantic Scholar search), `metaclaw_bridge/` + `evolution*.py` (cross-run skill/lesson learning), `server/`, `dashboard/`, `web/` (web UI via `researchclaw serve`), `mcp/`, `overleaf/`, `wizard/`. `cli.py` is the argparse entry point for all subcommands.
+**Other subsystems**: `hitl/` (human-in-the-loop sessions, pause/approve/reject/guide; CLI `attach`/`status`/`approve`/`reject`/`guide`; see `docs/HITL_GUIDE.md`), `literature/` (arXiv / Semantic Scholar / OpenAlex search; `verify.py` backs citation verification), `metaclaw_bridge/` + `evolution*.py` (cross-run skill/lesson learning), `server/`, `dashboard/`, `web/` (web UI via `researchclaw serve`), `mcp/`, `overleaf/`, `wizard/`. `cli.py` is the argparse entry point for all subcommands.
 
 ## Conventions
 
 - Branch from `main`, one concern per PR, `pytest tests/` must pass (CONTRIBUTING.md).
+- `.github/copilot-instructions.md` mirrors this file; update both when changing either.
 - Optional integrations (reviewer LLM, debate panel, HITL, MetaClaw, notifications) degrade to no-ops on error rather than raising. Keep new optional features the same way.
