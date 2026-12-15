@@ -1,6 +1,10 @@
 project:
   name: "my-research"
   mode: "full-auto"
+  # Domain profile id from researchclaw/domains/profiles/ (e.g. "ml_vision",
+  # "hep_ph", "biology_genomics"); empty = auto-detect from the topic.
+  # Same as `researchclaw run --profile`.
+  profile: ""
   paper_type: "research" # research | review (literature review: stages 10-13 skipped)
 
 research:
@@ -8,7 +12,8 @@ research:
   domains:
     - "machine-learning"
   daily_paper_count: 10
-  quality_threshold: 4.0
+  quality_threshold: 7.0
+  graceful_degradation: true # keep going with partial results instead of aborting
 
 runtime:
   timezone: "America/Chicago"
@@ -45,6 +50,32 @@ llm:
   fallback_models:
     - "gpt-4.1"
     - "gpt-4o-mini"
+  timeout_sec: 600 # per-request timeout
+  # Independent reviewer/judge model for peer review and the quality gate.
+  # Empty = reuse primary_model. Set only reviewer_model to reuse this
+  # provider with a different model, or also set reviewer_provider /
+  # reviewer_base_url / reviewer_api_key_env for a separate provider.
+  reviewer_model: ""
+  reviewer_provider: ""
+  reviewer_base_url: ""
+  reviewer_api_key_env: ""
+  reviewer_api_key: ""
+  # Multi-model debate panel (primary + reviewer + fallback models, deduped)
+  # at stages 8/14/18. Opt-in; costs extra LLM calls.
+  debate_enabled: false
+  debate_rounds: 1
+  # Best-of-N: generate N candidates, the reviewer model picks one.
+  # Opt-in; tournament_candidates < 2 disables it.
+  tournament_enabled: false
+  tournament_candidates: 3
+  # --- ACP agent example (Claude Code / acpx instead of an HTTP API) ---
+  # provider: "acp"
+  # acp:
+  #   agent: "claude"
+  #   cwd: "."
+  #   acpx_command: ""        # empty = auto-detect
+  #   session_name: "researchclaw"
+  #   timeout_sec: 1800
   # --- MiniMax provider example (global OpenAI-compatible endpoint) ---
   # provider: "minimax-global"
   # base_url: "https://api.minimax.io/v1"
@@ -164,6 +195,22 @@ experiment:
     timeout_sec: 600             # Max seconds for OpenCode generation
     max_retries: 1               # Retry count on failure
     workspace_cleanup: true      # Remove temp workspace after collection
+  # Experiment repair loop: after Stage 14, diagnose failed/weak experiments
+  # and re-run them with fixes before paper writing.
+  repair:
+    enabled: true
+    max_cycles: 3
+    min_completion_rate: 0.5     # fraction of conditions that must complete
+    min_conditions: 2
+    use_opencode: true           # use OpenCode for repairs (vs plain LLM prompt)
+    timeout_sec_per_cycle: 600
+  # Code-generation backend for Stages 10 & 13
+  cli_agent:
+    provider: "llm"              # llm | claude_code (`claude -p`) | codex (`codex exec`)
+    binary_path: ""              # empty = find on PATH
+    model: ""                    # empty = the CLI's default
+    max_budget_usd: 5.0
+    timeout_sec: 600
 
 # ============================================================================
 # SSH Remote Examples
@@ -262,6 +309,25 @@ experiment:
     require_real_data: true
     strict_mode: false
     dpi: 300
+
+# === Export ===
+# LaTeX template for the final paper. Options include neurips_2025, iclr_2026,
+# icml_2026, generic, ieee, nature, springer_nature, elsevier, jhep, prd, prl
+# (full list: researchclaw/templates/conference.py).
+export:
+  target_conference: "neurips_2025"
+  authors: "Anonymous"
+  bib_file: "references"
+
+# === Human-in-the-loop ===
+# See docs/HITL_GUIDE.md. `researchclaw run --mode <mode>` overrides this.
+hitl:
+  enabled: false
+  mode: "full-auto" # full-auto | gate-only | checkpoint | step-by-step | co-pilot | custom
+  cost_budget_usd: 0.0 # 0 = no limit
+  timeouts:
+    default_human_timeout_sec: 86400
+    auto_proceed_on_timeout: false
 
 # === Prompts ===
 # Customize LLM prompts by pointing to your own YAML file.
